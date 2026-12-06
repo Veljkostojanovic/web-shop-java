@@ -54,6 +54,10 @@ class OrderServiceIT extends IntegrationTest {
                 .sum();
     }
 
+    private void markPaid(Long orderId) {
+        jdbc.update("UPDATE orders SET status = 'PAID' WHERE id = ?", orderId);
+    }
+
     private void adjustStock(Product product, int delta) {
         Product fresh = productRepository.findById(product.getId()).orElseThrow();
         fresh.adjustStock(delta);
@@ -213,16 +217,27 @@ class OrderServiceIT extends IntegrationTest {
         }
 
         @Test
-        void aPaidOrder_canNoLongerBeCancelledByTheCustomer_andStockIsUntouched() throws Exception {
+        void aPaidOrder_canNoLongerBeCancelledByTheCustomer_andStockIsUntouched() {
             User ana = fixtures.user();
             Product shoe = fixtures.product(10);
             fixtures.cartWith(ana, shoe, 2);
             OrderResponse order = orderService.createOrder(ana.getId());
-            asAdmin(() -> orderService.markOrderPaid(order.id()));
+            markPaid(order.id());
 
             assertThatThrownBy(() -> orderService.cancelOrder(order.id(), ana.getId()))
                     .isInstanceOf(ResourceConflictException.class);
             assertThat(stockOf(shoe)).isEqualTo(8);
+        }
+
+        @Test
+        void regularUser_cannotUseAdminActions() {
+            OrderEntity order = fixtures.order(fixtures.user(), fixtures.product(10), 1);
+            markPaid(order.getId());
+
+            assertThatThrownBy(() -> orderService.shipOrder(order.getId()))
+                    .isInstanceOf(AccessDeniedException.class);
+            assertThat(orderRepository.findById(order.getId()).orElseThrow().getStatus())
+                    .isEqualTo(OrderStatus.PAID);
         }
 
         @Test
@@ -238,17 +253,6 @@ class OrderServiceIT extends IntegrationTest {
             assertThat(orderRepository.findById(anasOrder.getId()).orElseThrow().getStatus())
                     .isEqualTo(OrderStatus.PENDING);
         }
-
-        @Test
-        void regularUser_cannotUseAdminActions() {
-            User ana = fixtures.user();
-            OrderEntity order = fixtures.order(ana, fixtures.product(10), 1);
-
-            assertThatThrownBy(() -> orderService.markOrderPaid(order.getId()))
-                    .isInstanceOf(AccessDeniedException.class);
-            assertThat(orderRepository.findById(order.getId()).orElseThrow().getStatus())
-                    .isEqualTo(OrderStatus.PENDING);
-        }
     }
 
     @Nested
@@ -258,8 +262,8 @@ class OrderServiceIT extends IntegrationTest {
         @Test
         void fullLifecycle_isStoredStepByStep() {
             OrderEntity order = fixtures.order(fixtures.user(), fixtures.product(10), 1);
+            markPaid(order.getId());
 
-            orderService.markOrderPaid(order.getId());
             orderService.shipOrder(order.getId());
             orderService.deliverOrder(order.getId());
 
@@ -275,7 +279,7 @@ class OrderServiceIT extends IntegrationTest {
             Product shoe = fixtures.product(10);
             fixtures.cartWith(ana, shoe, 4);
             OrderResponse order = orderService.createOrder(ana.getId());
-            orderService.markOrderPaid(order.id());
+            markPaid(order.id());
 
             orderService.cancelOrderAsAdmin(order.id());
 

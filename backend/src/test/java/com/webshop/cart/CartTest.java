@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 public class CartTest {
 
-    private static int quantityOf(Cart cart, Product product){
+    private static int quantityOf(Cart cart, Product product) {
         return cart.getItems()
                 .stream()
                 .filter(item -> item.getProduct().equals(product))
@@ -32,17 +32,17 @@ public class CartTest {
     }
 
     @Nested
-    class Creation{
+    class Creation {
 
         @Test
-        void userIdNull_rejected(){
+        void userIdNull_rejected() {
             assertThatThrownBy(() -> new Cart(null))
                     .isInstanceOf(DomainValidationException.class)
                     .hasMessage("User ID is required");
         }
 
         @Test
-        void newCart_accepted(){
+        void newCart_accepted() {
             Cart cart = new Cart(1L);
 
             assertThat(cart).isNotNull();
@@ -52,10 +52,10 @@ public class CartTest {
     }
 
     @Nested
-    class AddItem{
+    class AddItem {
 
         @Test
-        void nullProduct_isRejected(){
+        void nullProduct_isRejected() {
             Cart cart = new Cart(1L);
 
             assertThatThrownBy(() -> cart.addItem(null, 10))
@@ -63,7 +63,7 @@ public class CartTest {
         }
 
         @Test
-        void addNewItem_accepted(){
+        void addNewItem_accepted() {
             Cart cart = new Cart(1L);
             Product product = product(1, 10);
 
@@ -74,7 +74,7 @@ public class CartTest {
         }
 
         @Test
-        void addSameProductAgain_mergesIntoOne(){
+        void addSameProductAgain_mergesIntoOne() {
             Cart cart = new Cart(1L);
             Product product = product(1, 10);
 
@@ -86,7 +86,7 @@ public class CartTest {
         }
 
         @Test
-        void addItem_notEnoughStock_throwsInsufficientStockException(){
+        void addItem_notEnoughStock_throwsInsufficientStockException() {
             Product product = product(1, 10);
             Cart cart = new Cart(1L);
 
@@ -96,7 +96,7 @@ public class CartTest {
         }
 
         @Test
-        void addItem_exceedingMinimalQuantity_throwsDomainValidationException(){
+        void addItem_exceedingMinimalQuantity_throwsDomainValidationException() {
             Category category = new Category("Running Shoes");
             Product product = new Product("Adidas Boston 13", "description", BigDecimal.TEN, 10, category);
             Cart cart = new Cart(1L);
@@ -107,7 +107,7 @@ public class CartTest {
         }
 
         @Test
-        void addItem_exceedingMaximalQuantity_throwsDomainValidationException(){
+        void addItem_exceedingMaximalQuantity_throwsDomainValidationException() {
             Product product = product(1, 10);
             Cart cart = new Cart(1L);
 
@@ -117,7 +117,7 @@ public class CartTest {
         }
 
         @Test
-        void addItem_exceedingMaximalQuantityWithExistingQuantity_throwsDomainValidationException_andKeepsOriginalQuantity(){
+        void addItem_exceedingMaximalQuantityWithExistingQuantity_throwsDomainValidationException_andKeepsOriginalQuantity() {
             Product product = product(1, 10);
             Cart cart = new Cart(1L);
 
@@ -130,7 +130,7 @@ public class CartTest {
         }
 
         @Test
-        void archivedProduct_isRejected(){
+        void archivedProduct_isRejected() {
             Cart cart = new Cart(1L);
             Product product = product(1, 10);
             product.archive();
@@ -141,7 +141,7 @@ public class CartTest {
         }
 
         @Test
-        void moreThanInStock_isRejected_includingWhenMerging(){
+        void moreThanInStock_isRejected_includingWhenMerging() {
             Cart cart = new Cart(1L);
             Product product = product(1, 10);
 
@@ -154,7 +154,7 @@ public class CartTest {
         }
 
         @Test
-        void exceedsCartMaximumUniqueProducts(){
+        void exceedsCartMaximumUniqueProducts() {
             Cart cart = new Cart(1L);
             for (long id = 1; id <= Cart.MAX_DISTINCT_ITEMS; id++) {
                 cart.addItem(product(id, 10), 1);
@@ -181,7 +181,7 @@ public class CartTest {
     }
 
     @Nested
-    class ChangingAndRemoving{
+    class ChangingAndRemoving {
         @Test
         void changingTheQuantity_replacesIt() {
             Cart cart = new Cart(1L);

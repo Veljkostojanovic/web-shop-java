@@ -147,4 +147,58 @@ class OrderEntityTest {
             assertThatThrownBy(order::cancel).isInstanceOf(ResourceConflictException.class);
         }
     }
+
+    @Nested
+    class StripeSession {
+
+        @Test
+        void pendingOrder_remembersItsCheckoutSession() {
+            OrderEntity order = newOrder();
+
+            order.attachStripeSession("cs_test_1");
+
+            assertThat(order.getStripeSessionId()).isEqualTo("cs_test_1");
+        }
+
+        @Test
+        void aFreshSession_replacesAnExpiredOne() {
+            OrderEntity order = newOrder();
+            order.attachStripeSession("cs_test_expired");
+
+            order.attachStripeSession("cs_test_fresh");
+
+            assertThat(order.getStripeSessionId()).isEqualTo("cs_test_fresh");
+        }
+
+        @Test
+        void cancelledOrder_cannotStartAPayment() {
+            OrderEntity order = newOrder();
+            order.cancel();
+
+            assertThatThrownBy(() -> order.attachStripeSession("cs_test_1"))
+                    .isInstanceOf(ResourceConflictException.class);
+            assertThat(order.getStripeSessionId()).isNull();
+        }
+
+        @Test
+        void paidOrder_cannotStartASecondPayment() {
+            OrderEntity order = newOrder();
+            order.attachStripeSession("cs_test_1");
+            order.markPaid();
+
+            assertThatThrownBy(() -> order.attachStripeSession("cs_test_2"))
+                    .isInstanceOf(ResourceConflictException.class);
+            assertThat(order.getStripeSessionId()).isEqualTo("cs_test_1");
+        }
+
+        @Test
+        void missingOrBlankSessionId_isRejected() {
+            OrderEntity order = newOrder();
+
+            assertThatThrownBy(() -> order.attachStripeSession(null)).isInstanceOf(DomainValidationException.class);
+            assertThatThrownBy(() -> order.attachStripeSession("")).isInstanceOf(DomainValidationException.class);
+            assertThatThrownBy(() -> order.attachStripeSession("   ")).isInstanceOf(DomainValidationException.class);
+            assertThat(order.getStripeSessionId()).isNull();
+        }
+    }
 }

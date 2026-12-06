@@ -23,32 +23,26 @@ import java.util.Objects;
 @Table(name = "orders")
 public class OrderEntity extends AuditableEntity {
 
-    @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
-    private Long id;
-
-    @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "user_id", nullable = false, updatable = false)
-    private User user;
-
-    @Column(name = "total_amount", nullable = false, precision = Product.PRICE_PRECISION, scale = Product.PRICE_SCALE)
-    private BigDecimal totalAmount;
-
-    @Enumerated(EnumType.STRING)
-    @Column(nullable = false, length = 20)
-    private OrderStatus status;
-
-    @Column(name = "stripe_session_id")
-    private String stripeSessionId;
-
-    @Version
-    @Column(nullable = false)
-    private Long version;
-
     @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true)
     @BatchSize(size = 25)
     @OrderBy("id")
     private final List<OrderItem> orderItems = new ArrayList<>();
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "user_id", nullable = false, updatable = false)
+    private User user;
+    @Column(name = "total_amount", nullable = false, precision = Product.PRICE_PRECISION, scale = Product.PRICE_SCALE)
+    private BigDecimal totalAmount;
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 20)
+    private OrderStatus status;
+    @Column(name = "stripe_session_id")
+    private String stripeSessionId;
+    @Version
+    @Column(nullable = false)
+    private Long version;
 
     public OrderEntity(User user) {
         this.user = Objects.requireNonNull(user, "user");

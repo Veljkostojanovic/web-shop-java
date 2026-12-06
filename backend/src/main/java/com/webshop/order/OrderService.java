@@ -16,8 +16,6 @@ public interface OrderService {
 
     OrderAdminResponse getOrderForAdmin(Long orderId);
 
-    OrderAdminResponse markOrderPaid(Long orderId);
-
     OrderAdminResponse shipOrder(Long orderId);
 
     OrderAdminResponse deliverOrder(Long orderId);

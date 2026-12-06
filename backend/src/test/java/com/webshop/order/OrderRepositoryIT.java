@@ -216,4 +216,45 @@ class OrderRepositoryIT {
             assertThat(order.getVersion()).isZero();
         }
     }
+
+    @Nested
+    class StripeSessionLookup {
+
+        private OrderEntity withSession(OrderEntity order, String sessionId) {
+            order.attachStripeSession(sessionId);
+            return orderRepository.saveAndFlush(order);
+        }
+
+        @Test
+        void findByStripeSessionIdForUpdate_findsExactlyThatOrder() {
+            OrderEntity anas = withSession(order(ana, "10.00", 1), "cs_test_ana");
+            withSession(order(bob, "10.00", 1), "cs_test_bob");
+            em.clear();
+
+            assertThat(orderRepository.findByStripeSessionIdForUpdate("cs_test_ana"))
+                    .map(OrderEntity::getId)
+                    .contains(anas.getId());
+            assertThat(orderRepository.findByStripeSessionIdForUpdate("cs_test_unknown")).isEmpty();
+        }
+
+        @Test
+        void oneStripeSession_canNeverBelongToTwoOrders() {
+            withSession(order(ana, "10.00", 1), "cs_test_duplicate");
+            OrderEntity second = order(bob, "10.00", 1);
+            second.attachStripeSession("cs_test_duplicate");
+
+            assertThatThrownBy(() -> orderRepository.saveAndFlush(second))
+                    .isInstanceOf(DataIntegrityViolationException.class);
+        }
+
+        @Test
+        void manyOrdersWithoutASessionYet_areAllowed_becauseNullsAreDistinct() {
+            order(ana, "10.00", 1);
+            order(bob, "10.00", 1);
+
+            Long withoutSession = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM orders WHERE stripe_session_id IS NULL", Long.class);
+            assertThat(withoutSession).isEqualTo(2L);
+        }
+    }
 }

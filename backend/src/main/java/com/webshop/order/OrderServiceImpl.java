@@ -155,13 +155,6 @@ public class OrderServiceImpl implements OrderService {
     @Override
     @Transactional
     @PreAuthorize("hasRole('ADMIN')")
-    public OrderAdminResponse markOrderPaid(Long orderId) {
-        return changeStatus(orderId, OrderEntity::markPaid);
-    }
-
-    @Override
-    @Transactional
-    @PreAuthorize("hasRole('ADMIN')")
     public OrderAdminResponse shipOrder(Long orderId) {
         return changeStatus(orderId, OrderEntity::ship);
     }
@@ -188,7 +181,7 @@ public class OrderServiceImpl implements OrderService {
     }
 
     private OrderAdminResponse changeStatus(Long orderId, Consumer<OrderEntity> transition) {
-        OrderEntity order = orderRepository.findById(orderId)
+        OrderEntity order = orderRepository.findByIdForUpdate(orderId)
                 .orElseThrow(() -> orderNotFound(orderId));
 
         OrderStatus before = order.getStatus();

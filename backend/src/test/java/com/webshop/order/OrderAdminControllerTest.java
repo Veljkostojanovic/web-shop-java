@@ -72,7 +72,7 @@ class OrderAdminControllerTest {
     @WithMockPrincipal(role = UserRole.USER)
     void regularUser_isRejectedWith403() throws Exception {
         mockMvc.perform(get(ADMIN_ORDERS)).andExpect(status().isForbidden());
-        mockMvc.perform(post(ADMIN_ORDERS + "/42/mark-paid")).andExpect(status().isForbidden());
+        mockMvc.perform(post(ADMIN_ORDERS + "/42/ship")).andExpect(status().isForbidden());
 
         verifyNoInteractions(orderService);
     }
@@ -115,12 +115,11 @@ class OrderAdminControllerTest {
         }
 
         @Test
-        void markPaid_delegatesToTheService() throws Exception {
-            when(orderService.markOrderPaid(42L)).thenReturn(order(OrderStatus.PAID));
-
+        void markPaidEndpoint_noLongerExists_onlyAStripeWebhookCanMarkAnOrderPaid() throws Exception {
             mockMvc.perform(post(ADMIN_ORDERS + "/42/mark-paid"))
-                    .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.status").value("PAID"));
+                    .andExpect(status().is4xxClientError());
+
+            verifyNoInteractions(orderService);
         }
 
         @Test

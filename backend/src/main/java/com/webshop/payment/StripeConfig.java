@@ -10,7 +10,7 @@ import org.springframework.context.annotation.Configuration;
 public class StripeConfig {
 
     @Bean
-    public StripeClient stripeClient(StripeProperties properties){
+    public StripeClient stripeClient(StripeProperties properties) {
         return StripeClient.builder()
                 .setApiKey(properties.secretKey())
                 .setMaxNetworkRetries(2)

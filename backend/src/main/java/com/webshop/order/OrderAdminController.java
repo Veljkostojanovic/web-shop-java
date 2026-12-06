@@ -27,11 +27,6 @@ public class OrderAdminController {
         return ResponseEntity.ok(orderService.getOrderForAdmin(orderId));
     }
 
-    @PostMapping("/{orderId}/mark-paid")
-    public ResponseEntity<OrderAdminResponse> markPaid(@PathVariable @Positive Long orderId) {
-        return ResponseEntity.ok(orderService.markOrderPaid(orderId));
-    }
-
     @PostMapping("/{orderId}/ship")
     public ResponseEntity<OrderAdminResponse> ship(@PathVariable @Positive Long orderId) {
         return ResponseEntity.ok(orderService.shipOrder(orderId));

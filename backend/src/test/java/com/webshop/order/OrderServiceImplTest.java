@@ -151,18 +151,8 @@ class OrderServiceImplTest {
     class AdminTransitions {
 
         @Test
-        void markingAPendingOrderPaid_changesItsStatus() {
-            when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.of(pendingOrder()));
-
-            OrderAdminResponse response = service.markOrderPaid(ORDER_ID);
-
-            assertThat(response.status()).isEqualTo(OrderStatus.PAID);
-            assertThat(response.userId()).isEqualTo(USER_ID);
-        }
-
-        @Test
         void shippingAnUnpaidOrder_isAConflict() {
-            when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.of(pendingOrder()));
+            when(orderRepository.findByIdForUpdate(ORDER_ID)).thenReturn(Optional.of(pendingOrder()));
 
             assertThatThrownBy(() -> service.shipOrder(ORDER_ID))
                     .isInstanceOf(ResourceConflictException.class);
@@ -170,7 +160,7 @@ class OrderServiceImplTest {
 
         @Test
         void unknownOrder_isNotFound() {
-            when(orderRepository.findById(ORDER_ID)).thenReturn(Optional.empty());
+            when(orderRepository.findByIdForUpdate(ORDER_ID)).thenReturn(Optional.empty());
 
             assertThatThrownBy(() -> service.deliverOrder(ORDER_ID))
                     .isInstanceOf(ResourceNotFoundException.class);

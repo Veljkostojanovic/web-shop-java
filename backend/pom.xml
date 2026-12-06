@@ -22,7 +22,7 @@
         <java.version>25</java.version>
         <jjwt.version>0.12.6</jjwt.version>
         <lombok.version>1.18.42</lombok.version>
-        <stripe.version>33.3.0</stripe.version>                                     <!-- NEW -->
+        <stripe.version>33.3.0</stripe.version>
     </properties>
 
     <dependencies>
@@ -88,11 +88,19 @@
             <scope>runtime</scope>
         </dependency>
 
-        <!-- Stripe -->                                                                <!-- NEW -->
+        <!-- Stripe -->
         <dependency>
             <groupId>com.stripe</groupId>
             <artifactId>stripe-java</artifactId>
             <version>${stripe.version}</version>
+        </dependency>
+
+        <!-- Gson: StripeGateway catches com.google.gson.JsonSyntaxException.
+             stripe-java only brings Gson in "runtime" scope (not visible to the compiler),
+             so we declare it ourselves. No version: Spring Boot's parent manages it. -->
+        <dependency>
+            <groupId>com.google.code.gson</groupId>
+            <artifactId>gson</artifactId>
         </dependency>
 
         <!-- Swagger -->

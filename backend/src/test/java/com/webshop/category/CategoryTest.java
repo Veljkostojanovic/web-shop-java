@@ -13,10 +13,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class CategoryTest {
 
     @Nested
-    class Creation{
+    class Creation {
 
         @Test
-        void newCategory_isActive(){
+        void newCategory_isActive() {
             Category category = new Category("Shoes");
 
             assertThat(category.isActive()).isTrue();
@@ -25,7 +25,7 @@ class CategoryTest {
         }
 
         @Test
-        void name_isTrimmedAndWhitespaceCollapsed(){
+        void name_isTrimmedAndWhitespaceCollapsed() {
             Category category = new Category("    Running\t\t\t\t   \n\n\n Shoes   ");
 
             assertThat(category.getName()).isEqualTo("Running Shoes");
@@ -34,14 +34,14 @@ class CategoryTest {
         @ParameterizedTest
         @NullAndEmptySource
         @ValueSource(strings = {"      ", "\t\n"})
-        void blankName_isRejected(String name){
+        void blankName_isRejected(String name) {
             assertThatThrownBy(() -> new Category(name))
                     .isInstanceOf(DomainValidationException.class)
                     .hasMessage("Category name cannot be blank");
         }
 
         @Test
-        void nameOfMaxLength_isAccepted(){
+        void nameOfMaxLength_isAccepted() {
             String name = "a".repeat(Category.MAX_NAME_LENGTH);
 
             Category category = new Category(name);
@@ -50,7 +50,7 @@ class CategoryTest {
         }
 
         @Test
-        void nameOneOverMaxLength_isRejected(){
+        void nameOneOverMaxLength_isRejected() {
             String name = "a".repeat(Category.MAX_NAME_LENGTH + 1);
 
             assertThatThrownBy(() -> new Category(name))
@@ -59,7 +59,7 @@ class CategoryTest {
         }
 
         @Test
-        void length_isCheckedAfterNormalization(){
+        void length_isCheckedAfterNormalization() {
             String name = "        " + "a".repeat(Category.MAX_NAME_LENGTH) + "       \t\t\t";
 
             Category category = new Category(name);
@@ -69,10 +69,10 @@ class CategoryTest {
     }
 
     @Nested
-    class Rename{
+    class Rename {
 
         @Test
-        void rename_normalizeString(){
+        void rename_normalizeString() {
             Category category = new Category("Shoes");
 
             category.rename(" \t\t\t   Running Shoes \t\t\n");
@@ -82,8 +82,8 @@ class CategoryTest {
 
         @ParameterizedTest
         @NullAndEmptySource
-        @ValueSource(strings = {"\t\t\t\n\n", "       ", "\n\n"} )
-        void invalidRenameBlankStrings_isRejectedAndKeepsOldName(String name){
+        @ValueSource(strings = {"\t\t\t\n\n", "       ", "\n\n"})
+        void invalidRenameBlankStrings_isRejectedAndKeepsOldName(String name) {
             Category category = new Category("Shoes");
 
             assertThatThrownBy(() -> category.rename(name))
@@ -92,7 +92,7 @@ class CategoryTest {
         }
 
         @Test
-        void invalidRenameExceedsMaxLength_isRejectedAndKeepsOldName(){
+        void invalidRenameExceedsMaxLength_isRejectedAndKeepsOldName() {
             Category category = new Category("Shoes");
             String newName = "a".repeat(Category.MAX_NAME_LENGTH + 1);
 
@@ -104,10 +104,10 @@ class CategoryTest {
     }
 
     @Nested
-    class Status{
+    class Status {
 
         @Test
-        void archive_makesTheCategoryInactive(){
+        void archive_makesTheCategoryInactive() {
             Category category = new Category("Shoes");
 
             category.archive();
@@ -117,7 +117,7 @@ class CategoryTest {
         }
 
         @Test
-        void activate_makesTheCategoryActive(){
+        void activate_makesTheCategoryActive() {
             Category category = new Category("Shoes");
 
             category.archive();
@@ -129,7 +129,7 @@ class CategoryTest {
         }
 
         @Test
-        void archive_twice_staysArchivedWithoutError(){
+        void archive_twice_staysArchivedWithoutError() {
             Category category = new Category("Shoes");
 
             category.archive();
@@ -140,7 +140,7 @@ class CategoryTest {
         }
 
         @Test
-        void activate_twice_staysActivatedWithoutError(){
+        void activate_twice_staysActivatedWithoutError() {
             Category category = new Category("Shoes");
 
             category.activate();

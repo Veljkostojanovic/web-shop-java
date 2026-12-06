@@ -59,6 +59,18 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return error(HttpStatus.CONFLICT, ex.getMessage());
     }
 
+    @ExceptionHandler(InvalidWebhookSignatureException.class)
+    public ResponseEntity<ErrorResponse> handleInvalidWebhook(InvalidWebhookSignatureException ex) {
+        log.warn("Rejected webhook with an invalid signature");
+        return error(HttpStatus.BAD_REQUEST, "Invalid webhook signature");
+    }
+
+    @ExceptionHandler(PaymentProviderException.class)
+    public ResponseEntity<ErrorResponse> handlePaymentProvider(PaymentProviderException ex) {
+        log.error("Payment provider error", ex);
+        return error(HttpStatus.BAD_GATEWAY, "The payment provider is unavailable. Please try again.");
+    }
+
     @ExceptionHandler({BadCredentialsException.class, DisabledException.class, LockedException.class})
     public ResponseEntity<ErrorResponse> handleBadCredentials(AuthenticationException ex) {
         return error(HttpStatus.UNAUTHORIZED, "Invalid username or password");
