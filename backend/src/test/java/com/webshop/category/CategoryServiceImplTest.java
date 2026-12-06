@@ -1,195 +1,349 @@
 package com.webshop.category;
 
+import com.webshop.common.exceptions.BadRequestException;
 import com.webshop.common.exceptions.ResourceConflictException;
 import com.webshop.common.exceptions.ResourceNotFoundException;
-import org.junit.jupiter.api.*;
+import com.webshop.product.ProductRepository;
+import com.webshop.product.ProductStatus;
+import org.hibernate.exception.ConstraintViolationException;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.*;
 
-import java.util.Collections;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Optional;
 
-import static org.mockito.ArgumentMatchers.any;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
-public class CategoryServiceImplTest {
+class CategoryServiceImplTest {
+
+    private static final Long ID = 1L;
+    private static final Pageable FIRST_PAGE = PageRequest.of(0, 20);
 
     @Mock
     private CategoryRepository categoryRepository;
 
+    @Mock
+    private ProductRepository productRepository;
+
     @InjectMocks
-    private CategoryServiceImpl categoryService;
+    private CategoryServiceImpl service;
 
-    private Category category;
-    private CategoryResponse categoryResponse;
+    private static DataIntegrityViolationException violationOf(String constraint) {
+        SQLException sqlError = new SQLException("duplicate key value violates unique constraint");
+        return new DataIntegrityViolationException("could not execute statement",
+                new ConstraintViolationException("could not execute statement", sqlError, constraint));
+    }
 
-    @BeforeEach
-    public void setup() {
-        category = new Category();
-        category.setId(1L);
-        category.setName("Category");
-
-        categoryResponse = new CategoryResponse();
-        categoryResponse.setId(1L);
-        categoryResponse.setName("Category");
+    private void givenActiveCategory(Category category) {
+        when(categoryRepository.findByIdAndStatus(ID, CategoryStatus.ACTIVE)).thenReturn(Optional.of(category));
     }
 
     @Nested
-    @DisplayName("Add Category Tests")
-    class AddCategoryTest {
+    class AddCategory {
 
         @Test
-        void addCategory_Ok() {
-            when(categoryRepository.existsByNameIgnoreCase(anyString())).thenReturn(false);
-            when(categoryRepository.save(any(Category.class))).thenReturn(category);
+        void savesAnActiveCategoryWithTheNormalizedName() {
+            when(categoryRepository.existsByNameIgnoreCase("Running Shoes")).thenReturn(false);
+            when(categoryRepository.saveAndFlush(any(Category.class))).thenAnswer(call -> call.getArgument(0));
 
+            CategoryResponse response = service.addCategory(new CategoryCreateRequest("  Running   Shoes "));
 
-            CategoryResponse savedDTO = categoryService.addCategory(categoryResponse);
-
-            Assertions.assertNotNull(savedDTO);
-            Assertions.assertEquals("Category", savedDTO.getName());
-            verify(categoryRepository).save(any(Category.class));
+            ArgumentCaptor<Category> saved = ArgumentCaptor.forClass(Category.class);
+            verify(categoryRepository).saveAndFlush(saved.capture());
+            assertThat(saved.getValue().getName()).isEqualTo("Running Shoes");
+            assertThat(saved.getValue().isActive()).isTrue();
+            assertThat(response.name()).isEqualTo("Running Shoes");
         }
 
         @Test
-        void addCategory_ThrowsException_AlreadyExists() {
-            when(categoryRepository.existsByNameIgnoreCase(anyString())).thenReturn(true);
+        void duplicateName_isRejectedWithoutSaving() {
+            when(categoryRepository.existsByNameIgnoreCase("Shoes")).thenReturn(true);
 
-            Assertions.assertThrows(ResourceConflictException.class, () -> categoryService.addCategory(categoryResponse));
-            verify(categoryRepository, never()).save(any());
-        }
-
-    }
-
-    @Nested
-    @DisplayName("Update category Tests")
-    class UpdateCategoryTest {
-
-        @Test
-        void updateCategory_Ok() throws Exception {
-            CategoryResponse updateDto = new CategoryResponse();
-            updateDto.setName("New Category");
-
-            when(categoryRepository.findById(anyLong())).thenReturn(Optional.of(category));
-            when(categoryRepository.save(any(Category.class))).thenAnswer(invocation -> invocation.getArgument(0));
-
-            CategoryResponse result = categoryService.updateCategory(1L, updateDto);
-
-            Assertions.assertEquals("New Category", result.getName());
-            Assertions.assertEquals(1L, result.getId());
-            verify(categoryRepository).save(any(Category.class));
+            assertThatThrownBy(() -> service.addCategory(new CategoryCreateRequest("Shoes")))
+                    .isInstanceOf(ResourceConflictException.class)
+                    .hasMessage("Category already exists");
+            verify(categoryRepository, never()).saveAndFlush(any(Category.class));
         }
 
         @Test
-        void updateCategory_ThrowResourceNotFoundException_NotFound() throws Exception {
-            when(categoryRepository.findById(anyLong())).thenReturn(Optional.empty());
+        void raceOnTheUniqueIndex_isTranslatedToConflict() {
+            when(categoryRepository.existsByNameIgnoreCase("Shoes")).thenReturn(false);
+            when(categoryRepository.saveAndFlush(any(Category.class)))
+                    .thenThrow(violationOf("uk_categories_name_ci"));
 
-            ResourceNotFoundException exception = Assertions.assertThrows
-                    (ResourceNotFoundException.class, () -> categoryService.updateCategory(999L, new CategoryResponse()));
+            assertThatThrownBy(() -> service.addCategory(new CategoryCreateRequest("Shoes")))
+                    .isInstanceOf(ResourceConflictException.class)
+                    .hasMessage("Category already exists");
+        }
 
-            Assertions.assertEquals("Category not found", exception.getMessage());
+        @Test
+        void otherIntegrityErrors_areNotHidden() {
+            when(categoryRepository.existsByNameIgnoreCase("Shoes")).thenReturn(false);
+            when(categoryRepository.saveAndFlush(any(Category.class)))
+                    .thenThrow(violationOf("ck_categories_status"));
+
+            assertThatThrownBy(() -> service.addCategory(new CategoryCreateRequest("Shoes")))
+                    .isInstanceOf(DataIntegrityViolationException.class);
+        }
+
+        @Test
+        void nullRequest_isRejected() {
+            assertThatThrownBy(() -> service.addCategory(null))
+                    .isInstanceOf(BadRequestException.class);
+            verifyNoInteractions(categoryRepository);
         }
     }
 
     @Nested
-    @DisplayName("Reading categories tests")
-    class ReadCategoriesTests {
+    class UpdateCategory {
 
         @Test
-        void getCategoryById_Ok() throws Exception {
-            when(categoryRepository.findById(anyLong())).thenReturn(Optional.of(category));
+        void renamesTheActiveCategory() {
+            Category shoes = new Category("Shoes");
+            givenActiveCategory(shoes);
+            when(categoryRepository.existsByNameIgnoreCaseAndIdNot("Trail Shoes", ID)).thenReturn(false);
 
-            CategoryResponse result = categoryService.getCategoryById(1L);
+            CategoryResponse response = service.updateCategory(ID, new CategoryUpdateRequest(" Trail  Shoes "));
 
-            Assertions.assertNotNull(result);
-            Assertions.assertEquals("Category", result.getName());
-            Assertions.assertEquals(1L, result.getId());
-
-            verify(categoryRepository).findById(anyLong());
-        }
-
-
-        @Test
-        void getCategoryById_ThrowResourceNotFound_NotFound() throws Exception {
-            ResourceNotFoundException exception = Assertions.assertThrows(
-                    ResourceNotFoundException.class, () -> categoryService.getCategoryById(1L)
-            );
-
-            Assertions.assertEquals("Category not found", exception.getMessage());
+            assertThat(shoes.getName()).isEqualTo("Trail Shoes");
+            assertThat(response.name()).isEqualTo("Trail Shoes");
+            verify(categoryRepository).flush();
         }
 
         @Test
-        void getAllCategories_EmptyList() throws Exception {
-            when(categoryRepository.findAll()).thenReturn(Collections.emptyList());
+        void sameName_changesNothing() {
+            Category shoes = new Category("Shoes");
+            givenActiveCategory(shoes);
 
-            List<CategoryResponse> result = categoryService.getAllCategories();
+            CategoryResponse response = service.updateCategory(ID, new CategoryUpdateRequest("Shoes"));
 
-            Assertions.assertNotNull(result);
-            Assertions.assertTrue(result.isEmpty());
-            Assertions.assertEquals(0, result.size());
-
-            verify(categoryRepository).findAll();
+            assertThat(response.name()).isEqualTo("Shoes");
+            verify(categoryRepository, never()).existsByNameIgnoreCaseAndIdNot(anyString(), anyLong());
+            verify(categoryRepository, never()).flush();
         }
 
         @Test
-        void getAllCategories_Ok() throws Exception {
-            when(categoryRepository.findAll()).thenReturn(List.of(category));
+        void caseOnlyRename_isAllowed() {
+            Category shoes = new Category("shoes");
+            givenActiveCategory(shoes);
+            when(categoryRepository.existsByNameIgnoreCaseAndIdNot("Shoes", ID)).thenReturn(false);
 
-            List<CategoryResponse> result = categoryService.getAllCategories();
+            service.updateCategory(ID, new CategoryUpdateRequest("Shoes"));
 
-            Assertions.assertNotNull(result);
-            Assertions.assertEquals(1, result.size());
-            Assertions.assertEquals(1L, result.get(0).getId());
-            Assertions.assertEquals("Category", result.get(0).getName());
-
-            verify(categoryRepository).findAll();
+            assertThat(shoes.getName()).isEqualTo("Shoes");
         }
 
         @Test
-        void existsByNameIgnoreCase_Ok() throws Exception {
-            when(categoryRepository.existsByNameIgnoreCase(anyString())).thenReturn(true);
-            boolean result = categoryService.existsByNameIgnoreCase("Category");
-            Assertions.assertTrue(result);
-            verify(categoryRepository).existsByNameIgnoreCase(anyString());
+        void nameTakenByAnotherCategory_isRejectedAndKeepsTheOldName() {
+            Category shoes = new Category("Shoes");
+            givenActiveCategory(shoes);
+            when(categoryRepository.existsByNameIgnoreCaseAndIdNot("Bags", ID)).thenReturn(true);
+
+            assertThatThrownBy(() -> service.updateCategory(ID, new CategoryUpdateRequest("Bags")))
+                    .isInstanceOf(ResourceConflictException.class);
+            assertThat(shoes.getName()).isEqualTo("Shoes");
         }
 
         @Test
-        void existsByNameIgnoreCase_False() throws Exception {
-            when(categoryRepository.existsByNameIgnoreCase(anyString())).thenReturn(false);
-            boolean result = categoryService.existsByNameIgnoreCase("Category");
-            Assertions.assertFalse(result);
-            verify(categoryRepository).existsByNameIgnoreCase(anyString());
+        void missingOrArchivedCategory_isNotFound() {
+            when(categoryRepository.findByIdAndStatus(ID, CategoryStatus.ACTIVE)).thenReturn(Optional.empty());
+
+            assertThatThrownBy(() -> service.updateCategory(ID, new CategoryUpdateRequest("Bags")))
+                    .isInstanceOf(ResourceNotFoundException.class)
+                    .hasMessageContaining(String.valueOf(ID));
         }
 
+        @Test
+        void raceOnTheUniqueIndex_isTranslatedToConflict() {
+            Category shoes = new Category("Shoes");
+            givenActiveCategory(shoes);
+            when(categoryRepository.existsByNameIgnoreCaseAndIdNot("Bags", ID)).thenReturn(false);
+            doThrow(violationOf("uk_categories_name_ci")).when(categoryRepository).flush();
+
+            assertThatThrownBy(() -> service.updateCategory(ID, new CategoryUpdateRequest("Bags")))
+                    .isInstanceOf(ResourceConflictException.class);
+        }
+
+        @Test
+        void nullRequest_isRejected() {
+            assertThatThrownBy(() -> service.updateCategory(ID, null))
+                    .isInstanceOf(BadRequestException.class);
+        }
     }
 
     @Nested
-    @DisplayName("Delete category tests")
-    class DeleteCategoryTests {
+    class Reads {
 
         @Test
-        void deleteCategory_Ok() throws Exception {
-            when(categoryRepository.existsById(anyLong())).thenReturn(true);
-            Assertions.assertDoesNotThrow(() -> categoryService.deleteCategory(1L));
+        void getCategoryById_returnsTheActiveCategory() {
+            when(categoryRepository.findByIdAndStatus(ID, CategoryStatus.ACTIVE))
+                    .thenReturn(Optional.of(new Category("Shoes")));
 
-            verify(categoryRepository, times(1)).deleteById(anyLong());
+            assertThat(service.getCategoryById(ID).name()).isEqualTo("Shoes");
         }
 
         @Test
-        void deleteCategory_ThrowResourceNotFound_NotFound() throws Exception {
-            when(categoryRepository.existsById(anyLong())).thenReturn(false);
+        void getCategoryById_missing_isNotFound() {
+            when(categoryRepository.findByIdAndStatus(ID, CategoryStatus.ACTIVE)).thenReturn(Optional.empty());
 
-            ResourceNotFoundException exception = Assertions.assertThrows(
-                    ResourceNotFoundException.class, () -> categoryService.deleteCategory(1L));
-
-            Assertions.assertEquals("Category not found", exception.getMessage());
-
-            verify(categoryRepository, never()).deleteById(anyLong());
+            assertThatThrownBy(() -> service.getCategoryById(ID))
+                    .isInstanceOf(ResourceNotFoundException.class);
         }
 
+        @Test
+        void getAllCategories_withoutSort_sortsByNameThenId() {
+            when(categoryRepository.findAllByStatus(eq(CategoryStatus.ACTIVE), any(Pageable.class)))
+                    .thenReturn(Page.empty());
+
+            service.getAllCategories(FIRST_PAGE);
+
+            ArgumentCaptor<Pageable> used = ArgumentCaptor.forClass(Pageable.class);
+            verify(categoryRepository).findAllByStatus(eq(CategoryStatus.ACTIVE), used.capture());
+            assertThat(used.getValue().getSort())
+                    .isEqualTo(Sort.by("name").and(Sort.by(Sort.Direction.ASC, "id")));
+        }
+
+        @Test
+        void getAllCategories_keepsAnAllowedSortAndAddsTheTieBreaker() {
+            when(categoryRepository.findAllByStatus(eq(CategoryStatus.ACTIVE), any(Pageable.class)))
+                    .thenReturn(Page.empty());
+
+            service.getAllCategories(PageRequest.of(2, 5, Sort.by(Sort.Direction.DESC, "name")));
+
+            ArgumentCaptor<Pageable> used = ArgumentCaptor.forClass(Pageable.class);
+            verify(categoryRepository).findAllByStatus(eq(CategoryStatus.ACTIVE), used.capture());
+            assertThat(used.getValue().getPageNumber()).isEqualTo(2);
+            assertThat(used.getValue().getPageSize()).isEqualTo(5);
+            assertThat(used.getValue().getSort())
+                    .isEqualTo(Sort.by(Sort.Direction.DESC, "name").and(Sort.by(Sort.Direction.ASC, "id")));
+        }
+
+        @Test
+        void getAllCategories_unknownSortField_isRejected() {
+            Pageable sortedByCreatedAt = PageRequest.of(0, 20, Sort.by("createdAt"));
+
+            assertThatThrownBy(() -> service.getAllCategories(sortedByCreatedAt))
+                    .isInstanceOf(BadRequestException.class)
+                    .hasMessageContaining("createdAt");
+            verifyNoInteractions(categoryRepository);
+        }
+
+        @Test
+        void existsByNameIgnoreCase_normalizesBeforeQuerying() {
+            when(categoryRepository.existsByNameIgnoreCase("running shoes")).thenReturn(true);
+
+            assertThat(service.existsByNameIgnoreCase("  running   shoes ")).isTrue();
+        }
+    }
+
+    @Nested
+    class AdminSearch {
+
+        @Test
+        void withoutStatus_returnsEveryStatus() {
+            Category archived = new Category("Winter Boots");
+            archived.archive();
+            when(categoryRepository.findAll(any(Pageable.class))).thenReturn(new PageImpl<>(List.of(archived)));
+
+            Page<CategoryAdminResponse> page = service.adminSearch(null, FIRST_PAGE);
+
+            assertThat(page.getContent()).extracting(CategoryAdminResponse::status)
+                    .containsExactly(CategoryStatus.ARCHIVED);
+            verify(categoryRepository, never()).findAllByStatus(any(), any(Pageable.class));
+        }
+
+        @Test
+        void withStatus_filtersByThatStatus() {
+            when(categoryRepository.findAllByStatus(eq(CategoryStatus.ARCHIVED), any(Pageable.class)))
+                    .thenReturn(Page.empty());
+
+            service.adminSearch(CategoryStatus.ARCHIVED, FIRST_PAGE);
+
+            verify(categoryRepository).findAllByStatus(eq(CategoryStatus.ARCHIVED), any(Pageable.class));
+            verify(categoryRepository, never()).findAll(any(Pageable.class));
+        }
+
+        @Test
+        void adminMaySortByAuditFields() {
+            when(categoryRepository.findAll(any(Pageable.class))).thenReturn(Page.empty());
+
+            service.adminSearch(null, PageRequest.of(0, 20, Sort.by(Sort.Direction.DESC, "updatedAt")));
+
+            ArgumentCaptor<Pageable> used = ArgumentCaptor.forClass(Pageable.class);
+            verify(categoryRepository).findAll(used.capture());
+            assertThat(used.getValue().getSort().getOrderFor("updatedAt")).isNotNull();
+        }
+    }
+
+    @Nested
+    class Archive {
+
+        @Test
+        void categoryWithActiveProducts_isRejectedAndStaysActive() {
+            Category shoes = new Category("Shoes");
+            givenActiveCategory(shoes);
+            when(productRepository.existsByCategoryIdAndStatus(ID, ProductStatus.ACTIVE)).thenReturn(true);
+
+            assertThatThrownBy(() -> service.deleteCategory(ID))
+                    .isInstanceOf(ResourceConflictException.class)
+                    .hasMessageContaining("active products");
+            assertThat(shoes.isActive()).isTrue();
+        }
+
+        @Test
+        void categoryWithoutActiveProducts_isArchived() {
+            Category shoes = new Category("Shoes");
+            givenActiveCategory(shoes);
+            when(productRepository.existsByCategoryIdAndStatus(ID, ProductStatus.ACTIVE)).thenReturn(false);
+
+            service.deleteCategory(ID);
+
+            assertThat(shoes.getStatus()).isEqualTo(CategoryStatus.ARCHIVED);
+        }
+
+        @Test
+        void missingCategory_isNotFound_andProductsAreNeverChecked() {
+            when(categoryRepository.findByIdAndStatus(ID, CategoryStatus.ACTIVE)).thenReturn(Optional.empty());
+
+            assertThatThrownBy(() -> service.deleteCategory(ID))
+                    .isInstanceOf(ResourceNotFoundException.class);
+            verifyNoInteractions(productRepository);
+        }
+    }
+
+    @Nested
+    class Activate {
+
+        @Test
+        void archivedCategory_becomesActive() {
+            Category shoes = new Category("Shoes");
+            shoes.archive();
+            when(categoryRepository.findById(ID)).thenReturn(Optional.of(shoes));
+
+            CategoryResponse response = service.activateCategory(ID);
+
+            assertThat(shoes.isActive()).isTrue();
+            assertThat(response.name()).isEqualTo("Shoes");
+        }
+
+        @Test
+        void missingCategory_isNotFound() {
+            when(categoryRepository.findById(ID)).thenReturn(Optional.empty());
+
+            assertThatThrownBy(() -> service.activateCategory(ID))
+                    .isInstanceOf(ResourceNotFoundException.class);
+        }
     }
 }

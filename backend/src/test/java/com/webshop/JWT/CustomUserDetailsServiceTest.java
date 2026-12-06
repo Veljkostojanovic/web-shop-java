@@ -1,8 +1,6 @@
 package com.webshop.JWT;
 
-import com.webshop.user.User;
 import com.webshop.user.UserRepository;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -13,8 +11,11 @@ import org.springframework.security.core.userdetails.UsernameNotFoundException;
 
 import java.util.Optional;
 
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.*;
+import static com.webshop.support.TestData.aUser;
+import static com.webshop.support.TestData.withId;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class CustomUserDetailsServiceTest {
@@ -23,48 +24,25 @@ class CustomUserDetailsServiceTest {
     private UserRepository userRepository;
 
     @InjectMocks
-    private CustomUserDetailsService customUserDetailsService;
+    private CustomUserDetailsService service;
 
-    private User userEntity;
+    @Test
+    void loadsTheUser_byTheNormalizedUsername() {
+        when(userRepository.findByUsername("ana"))
+                .thenReturn(Optional.of(withId(aUser().named("ana").build(), 7L)));
 
-    @BeforeEach
-    void setUp() {
-        userEntity = new User();
-        userEntity.setId(1L);
-        userEntity.setUsername("user");
-        userEntity.setPassword("encoded_password");
-        userEntity.setRole("USER");
+        UserDetails details = service.loadUserByUsername("  ANA ");
+
+        assertThat(details).isInstanceOf(UserPrincipal.class);
+        assertThat(details.getUsername()).isEqualTo("ana");
+        assertThat(((UserPrincipal) details).getId()).isEqualTo(7L);
     }
 
     @Test
-    void loadUserByUsername_UserExists_ReturnsUserDetails() {
-        String username = "user";
-        when(userRepository.findByUsername(username)).thenReturn(Optional.of(userEntity));
+    void unknownUser_throwsUsernameNotFound() {
+        when(userRepository.findByUsername("ghost")).thenReturn(Optional.empty());
 
-        UserDetails userDetails = customUserDetailsService.loadUserByUsername(username);
-
-        assertNotNull(userDetails);
-        assertEquals(userEntity.getUsername(), userDetails.getUsername());
-        assertEquals(userEntity.getPasswordHash(), userDetails.getPassword());
-
-
-        assertTrue(userDetails.getAuthorities().stream()
-                .anyMatch(a -> a.getAuthority().equals("ROLE_USER")));
-
-        verify(userRepository, times(1)).findByUsername(username);
-    }
-
-    @Test
-    void loadUserByUsername_UserDoesNotExist_ThrowsUsernameNotFoundException() {
-        String username = "user123";
-        when(userRepository.findByUsername(username)).thenReturn(Optional.empty());
-
-        UsernameNotFoundException exception = assertThrows(
-                UsernameNotFoundException.class,
-                () -> customUserDetailsService.loadUserByUsername(username)
-        );
-
-        assertEquals("User not found", exception.getMessage());
-        verify(userRepository, times(1)).findByUsername(username);
+        assertThatThrownBy(() -> service.loadUserByUsername("ghost"))
+                .isInstanceOf(UsernameNotFoundException.class);
     }
 }

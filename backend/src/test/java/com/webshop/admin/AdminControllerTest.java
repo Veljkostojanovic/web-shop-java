@@ -2,30 +2,47 @@ package com.webshop.admin;
 
 import com.webshop.JWT.CustomUserDetailsService;
 import com.webshop.JWT.JwtService;
-import com.webshop.order.OrderService;
+import com.webshop.common.exceptions.BadRequestException;
+import com.webshop.common.exceptions.GlobalExceptionHandler;
+import com.webshop.common.exceptions.ResourceNotFoundException;
+import com.webshop.config.ApiSecurityErrorHandler;
+import com.webshop.config.SecurityConfig;
+import com.webshop.config.SpringDataConfig;
+import com.webshop.support.WithMockPrincipal;
+import com.webshop.user.UserResponse;
+import com.webshop.user.UserRole;
 import com.webshop.user.UserService;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
+import org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
-import org.springframework.http.MediaType;
-import org.springframework.security.test.context.support.WithMockUser;
+import org.springframework.context.annotation.Import;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.List;
 
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(AdminController.class)
-@WithMockUser(roles = "ADMIN")
-public class AdminControllerTest {
+@ImportAutoConfiguration(exclude = UserDetailsServiceAutoConfiguration.class)
+@Import({SecurityConfig.class, ApiSecurityErrorHandler.class, GlobalExceptionHandler.class,
+        SpringDataConfig.class})
+@TestPropertySource(properties = "app.cors.allowed-origin=http://localhost:5173")
+class AdminControllerTest {
+
+    private static final String USERS = "/api/v1/admin/users";
+    private static final UserResponse ANA = new UserResponse(5L, "ana", "ana@test.local", UserRole.USER);
 
     @Autowired
     private MockMvc mockMvc;
@@ -34,60 +51,128 @@ public class AdminControllerTest {
     private UserService userService;
 
     @MockitoBean
-    private OrderService orderService;
-
-    @MockitoBean
     private JwtService jwtService;
 
     @MockitoBean
-    private CustomUserDetailsService customUserDetailsService;
+    private CustomUserDetailsService userDetailsService;
 
-    @Test
-    void getAllUsers_ShouldReturnUserList() throws Exception {
-        UserDTO user1 = new UserDTO();
-        user1.setUsername("user");
-        user1.setEmail("user@gmail.com");
+    @Nested
+    class Access {
 
-        when(userService.getAllUsers()).thenReturn(List.of(user1));
+        @Test
+        void anonymous_isRejectedWith401() throws Exception {
+            mockMvc.perform(get(USERS))
+                    .andExpect(status().isUnauthorized());
 
-        mockMvc.perform(get("/api/admin/users")
-                        .contentType(MediaType.APPLICATION_JSON))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.size()").value(1))
-                .andExpect(jsonPath("$[0].username").value("user"))
-                .andExpect(jsonPath("$[0].email").value("user@gmail.com"));
+            verifyNoInteractions(userService);
+        }
+
+        @Test
+        @WithMockPrincipal(role = UserRole.USER)
+        void regularUser_isRejectedWith403_onEveryAdminAction() throws Exception {
+            mockMvc.perform(get(USERS)).andExpect(status().isForbidden());
+            mockMvc.perform(delete(USERS + "/5")).andExpect(status().isForbidden());
+            mockMvc.perform(post(USERS + "/5/enable")).andExpect(status().isForbidden());
+
+            verifyNoInteractions(userService);
+        }
     }
 
-    @Test
-    void deleteUser_ShouldCallServiceAndReturn200() throws Exception {
-        mockMvc.perform(delete("/api/admin/users/1")
-                        .with(csrf()))
-                .andExpect(status().isNoContent());
+    @Nested
+    @WithMockPrincipal(id = 1, username = "admin", role = UserRole.ADMIN)
+    class AsAdmin {
 
-        verify(userService).deleteUserById(1L);
-    }
+        @Test
+        void listsUsers_asAPage() throws Exception {
+            when(userService.getAllUsers(any(Pageable.class)))
+                    .thenReturn(new PageImpl<>(List.of(ANA), PageRequest.of(0, 20), 1));
 
-    @Test
-    void getUserByUsername_ShouldReturnUser() throws Exception {
-        UserDTO user = new UserDTO();
-        user.setUsername("user");
-        when(userService.findUserByUsername(anyString())).thenReturn(user);
+            mockMvc.perform(get(USERS))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.content[0].username").value("ana"))
+                    .andExpect(jsonPath("$.content[0].passwordHash").doesNotExist())
+                    .andExpect(jsonPath("$.page.totalElements").value(1));
+        }
 
-        mockMvc.perform(get("/api/admin/username/john_doe")
-                        .contentType(MediaType.APPLICATION_JSON))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.username").value("user"));
-    }
+        @Test
+        void disablingAUser_passesTheActingAdminIdFromTheToken() throws Exception {
+            mockMvc.perform(delete(USERS + "/5"))
+                    .andExpect(status().isNoContent());
 
-    @Test
-    void getUserByEmail_ShouldReturnUser() throws Exception {
-        UserDTO user = new UserDTO();
-        user.setEmail("user@gmail.com");
-        when(userService.findUserByEmail(anyString())).thenReturn(user);
+            verify(userService).disableUser(5L, 1L);
+        }
 
-        mockMvc.perform(get("/api/admin/email/user@gmail.com")
-                        .contentType(MediaType.APPLICATION_JSON))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.email").value("user@gmail.com"));
+        @Test
+        void disablingYourself_isABadRequest() throws Exception {
+            doThrow(new BadRequestException("Admins cannot disable their own account"))
+                    .when(userService).disableUser(1L, 1L);
+
+            mockMvc.perform(delete(USERS + "/1"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.message").value("Admins cannot disable their own account"));
+        }
+
+        @Test
+        void enablingAUser_answers204() throws Exception {
+            mockMvc.perform(post(USERS + "/5/enable"))
+                    .andExpect(status().isNoContent());
+
+            verify(userService).enableUser(5L);
+        }
+
+        @Test
+        void nonPositiveId_isRejectedWith400() throws Exception {
+            mockMvc.perform(delete(USERS + "/0"))
+                    .andExpect(status().isBadRequest());
+
+            verifyNoInteractions(userService);
+        }
+
+        @Test
+        void findsAUserByUsername() throws Exception {
+            when(userService.findUserByUsername("ana")).thenReturn(ANA);
+
+            mockMvc.perform(get(USERS + "/by-username").param("username", "ana"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.id").value(5));
+        }
+
+        @Test
+        void blankUsername_isRejectedWith400() throws Exception {
+            mockMvc.perform(get(USERS + "/by-username").param("username", "  "))
+                    .andExpect(status().isBadRequest());
+
+            verifyNoInteractions(userService);
+        }
+
+        @Test
+        void invalidEmail_isRejectedWith400() throws Exception {
+            mockMvc.perform(get(USERS + "/by-email").param("email", "not-an-email"))
+                    .andExpect(status().isBadRequest());
+
+            verifyNoInteractions(userService);
+        }
+
+        @Test
+        void unknownUser_isNotFound() throws Exception {
+            when(userService.findUserByEmail("ghost@test.local"))
+                    .thenThrow(new ResourceNotFoundException("User not found"));
+
+            mockMvc.perform(get(USERS + "/by-email").param("email", "ghost@test.local"))
+                    .andExpect(status().isNotFound());
+        }
+
+        @Test
+        void findsAUserByEmail() throws Exception {
+            when(userService.findUserByEmail("ana@test.local"))
+                    .thenReturn(ANA);
+
+            mockMvc.perform(get(USERS + "/by-email")
+                            .param("email", "ana@test.local"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.id").value(5L))
+                    .andExpect(jsonPath("$.username").value("ana"))
+                    .andExpect(jsonPath("$.email").value("ana@test.local"));
+        }
     }
 }

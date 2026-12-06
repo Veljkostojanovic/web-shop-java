@@ -1,10 +1,10 @@
 package com.webshop.cart;
 
+import com.webshop.common.exceptions.CartItemNotFoundException;
 import com.webshop.common.exceptions.ResourceNotFoundException;
 import com.webshop.product.Product;
 import com.webshop.product.ProductRepository;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.DisplayName;
+import com.webshop.product.ProductStatus;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -12,18 +12,20 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
-import java.math.BigDecimal;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Optional;
 
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.anyList;
+import static com.webshop.support.TestData.aProduct;
+import static com.webshop.support.TestData.withId;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 class CartServiceImplTest {
+
+    private static final Long USER_ID = 7L;
+    private static final Long PRODUCT_ID = 3L;
 
     @Mock
     private CartRepository cartRepository;
@@ -32,187 +34,131 @@ class CartServiceImplTest {
     private ProductRepository productRepository;
 
     @InjectMocks
-    private CartServiceImpl cartServiceImpl;
+    private CartServiceImpl service;
 
+    private static Product product() {
+        return withId(aProduct().withStock(10).build(), PRODUCT_ID);
+    }
 
-    private Product product;
-    private Cart cart;
-    private CartItem cartItem;
+    private void givenExistingCart(Cart cart) {
+        when(cartRepository.findByUserIdForUpdate(USER_ID)).thenReturn(Optional.of(cart));
+        when(cartRepository.findWithItemsByUserId(USER_ID)).thenReturn(Optional.of(cart));
+    }
 
-    @BeforeEach
-    void setUp() {
-        cart = new Cart();
-        cart.setId(1L);
-        cart.setUserId(1L);
-        cart.setItems(new ArrayList<>());
+    @Test
+    void userWithoutACart_seesAnEmptyCart() {
+        when(cartRepository.findWithItemsByUserId(USER_ID)).thenReturn(Optional.empty());
 
-        product = new Product();
-        product.setId(1L);
-        product.setName("Product");
-        product.setPrice(BigDecimal.valueOf(10));
+        CartResponse cart = service.getCart(USER_ID);
 
-        cartItem = new CartItem();
-        cartItem.setId(1L);
-        cartItem.setCart(cart);
-        cartItem.setProductId(1L);
-        cartItem.setQuantity(2);
+        assertThat(cart.items()).isEmpty();
+        assertThat(cart.checkoutReady()).isFalse();
     }
 
     @Nested
-    @DisplayName("Create cart tests")
-    class CreateCartTests {
+    class AddingProducts {
 
         @Test
-        void getOrCreateCart_ExistingCart_ReturnsDTO() {
-            cart.getItems().add(cartItem);
+        void firstAdd_createsTheCart_withAnInsertThatIsSafeUnderConcurrency() {
+            Cart cart = new Cart(USER_ID);
+            when(cartRepository.findByUserIdForUpdate(USER_ID))
+                    .thenReturn(Optional.empty(), Optional.of(cart));
+            when(cartRepository.findWithItemsByUserId(USER_ID)).thenReturn(Optional.of(cart));
+            when(productRepository.findByIdAndStatus(PRODUCT_ID, ProductStatus.ACTIVE))
+                    .thenReturn(Optional.of(product()));
 
-            when(cartRepository.findByUserId(anyLong())).thenReturn(Optional.of(cart));
-            when(productRepository.findAllById(anyList())).thenReturn(List.of(product));
+            CartResponse response = service.addProductToCart(USER_ID, PRODUCT_ID, 2);
 
-            CartResponse result = cartServiceImpl.getOrCreateCart(1L);
-
-            assertNotNull(result);
-            assertEquals(1, result.getItems().size());
-            assertEquals(BigDecimal.valueOf(20), result.getTotalPrice());
-
-            verify(cartRepository, never()).save(any(Cart.class));
+            verify(cartRepository).insertIfAbsent(USER_ID);
+            assertThat(response.items()).hasSize(1);
+            assertThat(response.totalQuantity()).isEqualTo(2);
         }
 
         @Test
-        void getOrCreateCart_NewCart_CreatesAndReturnsEmptyCart() {
-            when(cartRepository.findByUserId(anyLong())).thenReturn(Optional.empty());
-            when(cartRepository.save(any(Cart.class))).thenReturn(cart);
+        void existingCart_isLockedAndReused_withoutAnotherInsert() {
+            givenExistingCart(new Cart(USER_ID));
+            when(productRepository.findByIdAndStatus(PRODUCT_ID, ProductStatus.ACTIVE))
+                    .thenReturn(Optional.of(product()));
 
-            CartResponse result = cartServiceImpl.getOrCreateCart(1L);
+            service.addProductToCart(USER_ID, PRODUCT_ID, 1);
 
-            assertNotNull(result);
-            assertTrue(result.getItems().isEmpty());
-            assertEquals(BigDecimal.valueOf(0), result.getTotalPrice());
-            verify(cartRepository, times(1)).save(any(Cart.class));
-        }
-    }
-
-    @Nested
-    @DisplayName("Add product to cart tests")
-    class AddProductToCartTests {
-
-        @Test
-        void addProductToCart_NewProduct_AddsItemAndReturnsDTO() {
-            when(cartRepository.findByUserId(anyLong())).thenReturn(Optional.of(cart));
-            when(productRepository.findById(anyLong())).thenReturn(Optional.of(product));
-            when(productRepository.findAllById(anyList())).thenReturn(List.of(product));
-            when(cartRepository.save(any(Cart.class))).thenReturn(cart);
-
-            CartResponse result = cartServiceImpl.addProductToCart(1L, 1L, 3);
-
-            assertNotNull(result);
-            assertEquals(1L, result.getItems().size());
-            assertEquals(3, result.getItems().getFirst().getQuantity());
-            assertEquals(BigDecimal.valueOf(30), result.getTotalPrice());
-
-            verify(cartRepository, times(1)).save(any(Cart.class));
+            verify(cartRepository, never()).insertIfAbsent(anyLong());
         }
 
         @Test
-        void addProductToCart_ExistingProduct_IncreasesQuantityReturnsDTO() {
-            cart.getItems().add(cartItem);
+        void unknownOrArchivedProduct_isNotFound_andTheCartStaysEmpty() {
+            Cart cart = new Cart(USER_ID);
+            givenExistingCart(cart);
+            when(productRepository.findByIdAndStatus(PRODUCT_ID, ProductStatus.ACTIVE))
+                    .thenReturn(Optional.empty());
 
-            when(cartRepository.findByUserId(anyLong())).thenReturn(Optional.of(cart));
-            when(productRepository.findById(anyLong())).thenReturn(Optional.of(product));
-            when(productRepository.findAllById(anyList())).thenReturn(List.of(product));
-            when(cartRepository.save(any(Cart.class))).thenReturn(cart);
-
-            CartResponse result = cartServiceImpl.addProductToCart(1L, 1L, 3);
-
-            assertNotNull(result);
-            assertEquals(1L, result.getItems().size());
-            assertEquals(5, result.getItems().getFirst().getQuantity());
-            assertEquals(BigDecimal.valueOf(50), result.getTotalPrice());
-
-            verify(cartRepository, times(1)).save(any(Cart.class));
-        }
-
-        @Test
-        void addProductToCart_ProductNotFound_ThrowsException() {
-            when(cartRepository.findByUserId(anyLong())).thenReturn(Optional.of(cart));
-            when(productRepository.findById(anyLong())).thenReturn(Optional.empty());
-
-            ResourceNotFoundException exception = assertThrows(ResourceNotFoundException.class,
-                    () -> cartServiceImpl.addProductToCart(1L, 1L, 3));
-
-            assertNotNull(exception);
-            assertEquals("Product not found with id: 1", exception.getMessage());
-
-            verify(cartRepository, never()).save(any(Cart.class));
+            assertThatThrownBy(() -> service.addProductToCart(USER_ID, PRODUCT_ID, 1))
+                    .isInstanceOf(ResourceNotFoundException.class);
+            assertThat(cart.isEmpty()).isTrue();
         }
     }
 
     @Nested
-    @DisplayName("Update item quantity tests")
-    class UpdateItemQuantityTests {
+    class ChangingTheCart {
 
         @Test
-        void updateItemQuantity_QuantityPositive_updatesQuantity() {
-            cart.getItems().add(cartItem);
+        void updatingWithoutACart_isNotFound() {
+            when(cartRepository.findByUserIdForUpdate(USER_ID)).thenReturn(Optional.empty());
 
-            when(cartRepository.findByUserId(anyLong())).thenReturn(Optional.of(cart));
-            when(productRepository.findAllById(anyList())).thenReturn(List.of(product));
-            when(cartRepository.save(any(Cart.class))).thenReturn(cart);
-
-            CartResponse result = cartServiceImpl.updateItemQuantity(1L, 1L, 5);
-
-            assertNotNull(result);
-            assertEquals(1, result.getItems().size());
-            assertEquals(5, result.getItems().getFirst().getQuantity());
-            assertEquals(BigDecimal.valueOf(50), result.getTotalPrice());
+            assertThatThrownBy(() -> service.updateItemQuantity(USER_ID, PRODUCT_ID, 2))
+                    .isInstanceOf(CartItemNotFoundException.class);
         }
 
         @Test
-        void updateItemQuantity_QuantityLessThanOrEqual0_RemovesItem() {
-            cart.getItems().add(cartItem);
+        void updatingAnExistingLine_changesItsQuantity() {
+            Cart cart = new Cart(USER_ID);
+            cart.addItem(product(), 1);
+            givenExistingCart(cart);
 
-            when(cartRepository.findByUserId(anyLong())).thenReturn(Optional.of(cart));
-            when(productRepository.findAllById(anyList())).thenReturn(List.of(product));
-            when(cartRepository.save(any(Cart.class))).thenReturn(cart);
+            CartResponse response = service.updateItemQuantity(USER_ID, PRODUCT_ID, 4);
 
-            CartResponse result = cartServiceImpl.updateItemQuantity(1L, 1L, 0);
-
-            assertNotNull(result);
-            assertTrue(result.getItems().isEmpty());
-            assertEquals(BigDecimal.ZERO, result.getTotalPrice());
-        }
-    }
-
-
-    @Nested
-    @DisplayName("Remove Item and clear cart tests")
-    class RemoveItemAndClearCartTests {
-        @Test
-        void removeItemFromCart_ExistingItem_RemovesItem() {
-            cart.getItems().add(cartItem);
-            when(cartRepository.findByUserId(anyLong())).thenReturn(Optional.of(cart));
-            when(productRepository.findAllById(anyList())).thenReturn(List.of(product));
-            when(cartRepository.save(any(Cart.class))).thenReturn(cart);
-
-            CartResponse result = cartServiceImpl.removeItemFromCart(1L, 1L);
-
-            assertNotNull(result);
-            assertTrue(result.getItems().isEmpty());
-            assertEquals(BigDecimal.ZERO, result.getTotalPrice());
-
-            verify(cartRepository, times(1)).save(any(Cart.class));
+            assertThat(response.totalQuantity()).isEqualTo(4);
         }
 
         @Test
-        void clearCart_ExistingCart_ClearsCartItems() {
-            cart.getItems().add(cartItem);
-            when(cartRepository.findByUserId(anyLong())).thenReturn(Optional.of(cart));
+        void removingWithoutACart_returnsAnEmptyCart_withoutLoadingAnything() {
+            when(cartRepository.findByUserIdForUpdate(USER_ID)).thenReturn(Optional.empty());
 
-            cartServiceImpl.clearCart(1L);
+            CartResponse response = service.removeItemFromCart(USER_ID, PRODUCT_ID);
 
-            assertTrue(cart.getItems().isEmpty());
+            assertThat(response.items()).isEmpty();
+            verify(cartRepository, never()).findWithItemsByUserId(anyLong());
+        }
 
-            verify(cartRepository, times(1)).save(any(Cart.class));
+        @Test
+        void removingAnItem_returnsTheRemainingCart() {
+            Cart cart = new Cart(USER_ID);
+            cart.addItem(product(), 1);
+            givenExistingCart(cart);
+
+            CartResponse response = service.removeItemFromCart(USER_ID, PRODUCT_ID);
+
+            assertThat(response.items()).isEmpty();
+        }
+
+        @Test
+        void clearingWithoutACart_isANoOp() {
+            when(cartRepository.findByUserIdForUpdate(USER_ID)).thenReturn(Optional.empty());
+
+            service.clearCart(USER_ID);
+
+            verify(cartRepository, never()).findWithItemsByUserId(anyLong());
+        }
+
+        @Test
+        void clearing_removesEveryLine() {
+            Cart cart = new Cart(USER_ID);
+            cart.addItem(product(), 2);
+            givenExistingCart(cart);
+
+            service.clearCart(USER_ID);
+
+            assertThat(cart.isEmpty()).isTrue();
         }
     }
 }

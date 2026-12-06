@@ -1,21 +1,25 @@
 package com.webshop.cart;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.webshop.JWT.CustomUserDetailsService;
 import com.webshop.JWT.JwtService;
-import com.webshop.JWT.UserPrincipal;
+import com.webshop.common.exceptions.CartItemNotFoundException;
 import com.webshop.common.exceptions.GlobalExceptionHandler;
-import com.webshop.common.exceptions.ResourceNotFoundException;
-import com.webshop.user.User;
-import org.junit.jupiter.api.BeforeEach;
+import com.webshop.common.exceptions.InsufficientStockException;
+import com.webshop.config.ApiSecurityErrorHandler;
+import com.webshop.config.SecurityConfig;
+import com.webshop.config.SpringDataConfig;
+import com.webshop.support.WithMockPrincipal;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
+import org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -28,149 +32,144 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(CartController.class)
-@AutoConfigureMockMvc(addFilters = false)
-@Import({ObjectMapper.class, GlobalExceptionHandler.class})
+@ImportAutoConfiguration(exclude = UserDetailsServiceAutoConfiguration.class)
+@Import({SecurityConfig.class, ApiSecurityErrorHandler.class, GlobalExceptionHandler.class,
+        SpringDataConfig.class})
+@TestPropertySource(properties = "app.cors.allowed-origin=http://localhost:5173")
 class CartControllerTest {
+
+    private static final String CART = "/api/v1/cart";
 
     @Autowired
     private MockMvc mockMvc;
-
-    @Autowired
-    private ObjectMapper objectMapper;
 
     @MockitoBean
     private CartService cartService;
 
     @MockitoBean
-    private CustomUserDetailsService customUserDetailsService;
-
-    @MockitoBean
     private JwtService jwtService;
 
-    private CartResponse cart;
-    private UserPrincipal userPrincipal;
+    @MockitoBean
+    private CustomUserDetailsService userDetailsService;
 
-    @BeforeEach
-    void setUp() {
-        CartItemResponse cartItemResponse = new CartItemResponse(1L, "Product", BigDecimal.valueOf(10), 2, BigDecimal.valueOf(20));
-        cart = new CartResponse(List.of(cartItemResponse), BigDecimal.valueOf(20));
-
-        User user = new User();
-        user.setId(1L);
-        user.setEmail("test@example.com");
-        user.setUsername("testuser");
-        user.setPassword("password123");
-        user.setRole("USER");
-
-        userPrincipal = new UserPrincipal(user);
-
-        UsernamePasswordAuthenticationToken auth =
-                new UsernamePasswordAuthenticationToken(userPrincipal, null, userPrincipal.getAuthorities());
-        SecurityContextHolder.getContext().setAuthentication(auth);
+    private static CartResponse oneShoeInCart() {
+        CartItemResponse line = new CartItemResponse(3L, "Trail Runner", new BigDecimal("99.90"), 2,
+                new BigDecimal("199.80"), true, 10);
+        return new CartResponse(List.of(line), 2, new BigDecimal("199.80"), true);
     }
 
     @Test
-    void getCart_ReturnsOkandCartDTO() throws Exception {
-        when(cartService.getOrCreateCart(1L)).thenReturn(cart);
+    void anonymous_isRejectedWith401_onEveryCartEndpoint() throws Exception {
+        mockMvc.perform(get(CART)).andExpect(status().isUnauthorized());
+        mockMvc.perform(delete(CART)).andExpect(status().isUnauthorized());
+        mockMvc.perform(post(CART + "/items").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"productId\": 3, \"quantity\": 1}"))
+                .andExpect(status().isUnauthorized());
 
-        mockMvc.perform(get("/api/cart")
-                        .contentType(MediaType.APPLICATION_JSON))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalPrice").value(20.00))
-                .andExpect(jsonPath("$.items[0].productId").value(1L))
-                .andExpect(jsonPath("$.items[0].quantity").value(2));
-
-        verify(cartService, times(1)).getOrCreateCart(1L);
+        verifyNoInteractions(cartService);
     }
 
-    @Test
-    void addProductToCart_ValidRequest_ReturnsOkandUpdateCart() throws Exception {
-        AddCartItemRequest request = new AddCartItemRequest(1L, 2);
+    @Nested
+    @WithMockPrincipal(id = 7)
+    class AsCustomer {
 
-        when(cartService.addProductToCart(1L, 1L, 2)).thenReturn(cart);
+        @Test
+        void readsTheCartOfTheUserInTheToken() throws Exception {
+            when(cartService.getCart(7L)).thenReturn(oneShoeInCart());
 
-        mockMvc.perform(post("/api/cart/items")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(request)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalPrice").value(20.00))
-                .andExpect(jsonPath("$.items[0].productId").value(1L));
+            mockMvc.perform(get(CART))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.items[0].productId").value(3))
+                    .andExpect(jsonPath("$.totalQuantity").value(2))
+                    .andExpect(jsonPath("$.checkoutReady").value(true));
+        }
 
-        verify(cartService, times(1)).addProductToCart(1L, 1L, 2);
-    }
+        @Test
+        void addsAnItem_forTheUserInTheToken() throws Exception {
+            when(cartService.addProductToCart(7L, 3L, 2)).thenReturn(oneShoeInCart());
 
-    @Test
-    void addProductToCart_ProductNotFound_ThrowsResourceNotFoundException() throws Exception {
-        AddCartItemRequest request = new AddCartItemRequest(90L, 2);
+            mockMvc.perform(post(CART + "/items").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"productId\": 3, \"quantity\": 2}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.items[0].quantity").value(2));
 
-        when(cartService.addProductToCart(1L, 90L, 2))
-                .thenThrow(new ResourceNotFoundException("Product not found"));
+            verify(cartService).addProductToCart(7L, 3L, 2);
+        }
 
-        mockMvc.perform(post("/api/cart/items")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(request)))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.message").value("Product not found"));
-    }
+        @ParameterizedTest(name = "rejects {0}")
+        @ValueSource(strings = {
+                "{\"productId\": 3, \"quantity\": 0}",
+                "{\"productId\": 3, \"quantity\": 301}",
+                "{\"productId\": 3}",
+                "{\"quantity\": 1}",
+                "{\"productId\": -3, \"quantity\": 1}"
+        })
+        void invalidAddRequest_isRejectedWith400(String body) throws Exception {
+            mockMvc.perform(post(CART + "/items").contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isBadRequest());
 
-    @Test
-    void addProductToCart_BadRequest_ThrowsBadRequest() throws Exception {
-        AddCartItemRequest request = new AddCartItemRequest(1L, -1);
+            verifyNoInteractions(cartService);
+        }
 
-        mockMvc.perform(post("/api/cart/items")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(request)))
-                .andExpect(status().isBadRequest());
-    }
+        @Test
+        void notEnoughStock_isAConflict_withAHelpfulMessage() throws Exception {
+            when(cartService.addProductToCart(7L, 3L, 50))
+                    .thenThrow(new InsufficientStockException(3L, "Trail Runner", 50, 10));
 
-    @Test
-    void updateItemQuantity_ValidRequest_ReturnsOkAndUpdatedCart() throws Exception {
-        AddCartItemRequest request = new AddCartItemRequest(1L, 5);
+            mockMvc.perform(post(CART + "/items").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"productId\": 3, \"quantity\": 50}"))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.message")
+                            .value("Not enough stock for: Trail Runner (requested 50, available 10)"));
+        }
 
-        when(cartService.updateItemQuantity(1L, 1L, 5)).thenReturn(cart);
+        @Test
+        void updatesTheQuantityOfALine() throws Exception {
+            when(cartService.updateItemQuantity(7L, 3L, 5)).thenReturn(oneShoeInCart());
 
-        mockMvc.perform(put("/api/cart/items/{productId}", 1L)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(request)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalPrice").value(20.00));
+            mockMvc.perform(put(CART + "/items/3").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"quantity\": 5}"))
+                    .andExpect(status().isOk());
 
-        verify(cartService, times(1)).updateItemQuantity(1L, 1L, 5);
-    }
+            verify(cartService).updateItemQuantity(7L, 3L, 5);
+        }
 
-    @Test
-    void updateItemQuantity_ProductNotFound_ThrowsResourceNotFound() throws Exception {
-        AddCartItemRequest request = new AddCartItemRequest(1L, 5);
+        @Test
+        void updatingAProductThatIsNotInTheCart_isNotFound() throws Exception {
+            when(cartService.updateItemQuantity(7L, 3L, 5)).thenThrow(new CartItemNotFoundException(3L));
 
-        when(cartService.updateItemQuantity(1L, 1L, 5))
-                .thenThrow(new ResourceNotFoundException("Product not found"));
+            mockMvc.perform(put(CART + "/items/3").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"quantity\": 5}"))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.message").value("Product 3 is not in the cart"));
+        }
 
-        mockMvc.perform(put("/api/cart/items/{productId}", 1L)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(request)))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.message").value("Product not found"));
-    }
+        @Test
+        void nonPositiveProductIdInThePath_isRejectedWith400() throws Exception {
+            mockMvc.perform(put(CART + "/items/-3").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"quantity\": 5}"))
+                    .andExpect(status().isBadRequest());
+            mockMvc.perform(delete(CART + "/items/0"))
+                    .andExpect(status().isBadRequest());
 
-    @Test
-    void removeItemFromCart_ValidRequest_ReturnsOkAndUpdatedCart() throws Exception {
-        when(cartService.removeItemFromCart(1L, 1L)).thenReturn(cart);
+            verifyNoInteractions(cartService);
+        }
 
-        mockMvc.perform(delete("/api/cart/items/{productId}", 1L)
-                        .contentType(MediaType.APPLICATION_JSON))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalPrice").value(20.00));
+        @Test
+        void removesALine() throws Exception {
+            when(cartService.removeItemFromCart(7L, 3L)).thenReturn(CartMapper.emptyResponse());
 
-        verify(cartService, times(1)).removeItemFromCart(1L, 1L);
-    }
+            mockMvc.perform(delete(CART + "/items/3"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.items").isEmpty());
+        }
 
-    @Test
-    void clearCart_ValidRequest_ReturnsNoContent() throws Exception {
-        doNothing().when(cartService).clearCart(1L);
+        @Test
+        void clearingTheCart_answers204() throws Exception {
+            mockMvc.perform(delete(CART))
+                    .andExpect(status().isNoContent());
 
-        mockMvc.perform(delete("/api/cart"))
-                .andExpect(status().isNoContent());
-
-        verify(cartService, times(1)).clearCart(1L);
+            verify(cartService).clearCart(7L);
+        }
     }
 }

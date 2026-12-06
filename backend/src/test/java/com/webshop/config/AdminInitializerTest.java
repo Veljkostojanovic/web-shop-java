@@ -2,6 +2,7 @@ package com.webshop.config;
 
 import com.webshop.user.User;
 import com.webshop.user.UserRepository;
+import com.webshop.user.UserRole;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -9,10 +10,11 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
@@ -26,37 +28,60 @@ class AdminInitializerTest {
     private PasswordEncoder passwordEncoder;
 
     @InjectMocks
-    private AdminInitializer adminInitializer;
+    private AdminInitializer initializer;
+
+    private void configure(String username, String password) {
+        ReflectionTestUtils.setField(initializer, "username", username);
+        ReflectionTestUtils.setField(initializer, "email", "admin@webshop.com");
+        ReflectionTestUtils.setField(initializer, "password", password);
+    }
 
     @BeforeEach
-    void setUp() {
-        ReflectionTestUtils.setField(adminInitializer, "password", "mySecretPassword");
+    void defaults() {
+        configure("Admin", "long-enough-password");
     }
 
     @Test
-    void createAdmin_WhenAdminDoesNotExist_ShouldCreateAndSaveAdmin() {
-        when(userRepository.existsByUsername("admin")).thenReturn(false);
-        when(passwordEncoder.encode("mySecretPassword")).thenReturn("encodedPassword");
-
-        adminInitializer.createAdmin();
-
-        ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
-        verify(userRepository).save(userCaptor.capture());
-
-        User savedUser = userCaptor.getValue();
-        assertEquals("admin", savedUser.getUsername());
-        assertEquals("admin@webshop.com", savedUser.getEmail());
-        assertEquals("ADMIN", savedUser.getRole());
-        assertEquals("encodedPassword", savedUser.getPasswordHash());
-    }
-
-    @Test
-    void createAdmin_WhenAdminAlreadyExists_ShouldDoNothing() {
+    void existingAdmin_isLeftUntouched() {
         when(userRepository.existsByUsername("admin")).thenReturn(true);
 
-        adminInitializer.createAdmin();
+        initializer.run(null);
 
-        verify(userRepository, never()).save(any(User.class));
-        verify(passwordEncoder, never()).encode(anyString());
+        verify(userRepository, never()).saveAndFlush(any());
+        verifyNoInteractions(passwordEncoder);
+    }
+
+    @Test
+    void missingAdmin_isCreated_withAHashedPasswordAndTheAdminRole() {
+        when(userRepository.existsByUsername("admin")).thenReturn(false);
+        when(passwordEncoder.encode("long-enough-password")).thenReturn("bcrypt-hash");
+
+        initializer.run(null);
+
+        ArgumentCaptor<User> saved = ArgumentCaptor.forClass(User.class);
+        verify(userRepository).saveAndFlush(saved.capture());
+        assertThat(saved.getValue().getUsername()).isEqualTo("admin");
+        assertThat(saved.getValue().getRole()).isEqualTo(UserRole.ADMIN);
+        assertThat(saved.getValue().getPasswordHash()).isEqualTo("bcrypt-hash");
+    }
+
+    @Test
+    void weakAdminPassword_stopsStartup() {
+        configure("admin", "short");
+        when(userRepository.existsByUsername("admin")).thenReturn(false);
+
+        assertThatThrownBy(() -> initializer.run(null))
+                .isInstanceOf(IllegalStateException.class);
+        verify(userRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void anotherInstanceCreatingTheAdminFirst_isNotAnError() {
+        when(userRepository.existsByUsername("admin")).thenReturn(false);
+        when(passwordEncoder.encode("long-enough-password")).thenReturn("bcrypt-hash");
+        when(userRepository.saveAndFlush(any(User.class)))
+                .thenThrow(new DataIntegrityViolationException("duplicate key"));
+
+        assertThatCode(() -> initializer.run(null)).doesNotThrowAnyException();
     }
 }

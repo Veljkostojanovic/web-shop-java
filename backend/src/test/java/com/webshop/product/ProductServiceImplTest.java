@@ -2,27 +2,44 @@ package com.webshop.product;
 
 import com.webshop.category.Category;
 import com.webshop.category.CategoryRepository;
-import com.webshop.category.CategoryResponse;
+import com.webshop.category.CategoryStatus;
 import com.webshop.common.exceptions.BadRequestException;
+import com.webshop.common.exceptions.DomainValidationException;
 import com.webshop.common.exceptions.ResourceConflictException;
 import com.webshop.common.exceptions.ResourceNotFoundException;
-import org.junit.jupiter.api.*;
+import org.hibernate.exception.ConstraintViolationException;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.data.domain.*;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 
 import java.math.BigDecimal;
-import java.util.List;
+import java.sql.SQLException;
 import java.util.Optional;
 
-import static org.mockito.ArgumentMatchers.*;
+import static com.webshop.support.TestData.aProduct;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
-public class ProductServiceImplTest {
+class ProductServiceImplTest {
+
+    private static final Long ID = 1L;
+    private static final Long CATEGORY_ID = 3L;
+    private static final Pageable FIRST_PAGE = PageRequest.of(0, 20);
 
     @Mock
     private ProductRepository productRepository;
@@ -31,493 +48,337 @@ public class ProductServiceImplTest {
     private CategoryRepository categoryRepository;
 
     @InjectMocks
-    private ProductServiceImpl productService;
+    private ProductServiceImpl service;
 
-
-    private Product product;
-    private ProductResponse productResponse;
-    private Category category;
-    private CategoryResponse categoryResponse;
-
-    @BeforeEach
-    public void setUp() {
-        category = new Category();
-        categoryResponse = new CategoryResponse();
-
-        category.setId(1L);
-        categoryResponse.setId(1L);
-        category.setName("Category");
-        categoryResponse.setName("Category");
-
-        product = new Product(1L, "Product", "Description", BigDecimal.valueOf(500), 10, category);
-        productResponse = new ProductResponse(1L, "Product", "Description", BigDecimal.valueOf(500), 10, categoryResponse);
+    private static DataIntegrityViolationException violationOf(String constraint) {
+        SQLException sqlError = new SQLException("duplicate key value violates unique constraint");
+        return new DataIntegrityViolationException("could not execute statement",
+                new ConstraintViolationException("could not execute statement", sqlError, constraint));
     }
 
+    private static ProductCreateRequest createRequest(String name) {
+        return new ProductCreateRequest(name, "Light trail shoe", new BigDecimal("99.90"), 5, CATEGORY_ID);
+    }
+
+    private static ProductUpdateRequest updateRequest(String name) {
+        return new ProductUpdateRequest(name, "New description", new BigDecimal("49.50"), CATEGORY_ID);
+    }
+
+    private void stubSearchResult() {
+        when(productRepository.findAll(ArgumentMatchers.<Specification<Product>>any(), any(Pageable.class)))
+                .thenReturn(Page.empty());
+    }
+
+    private Pageable capturedPageable() {
+        ArgumentCaptor<Pageable> used = ArgumentCaptor.forClass(Pageable.class);
+        verify(productRepository).findAll(ArgumentMatchers.<Specification<Product>>any(), used.capture());
+        return used.getValue();
+    }
+
+    private void givenActiveProduct(Product product) {
+        when(productRepository.findByIdAndStatus(ID, ProductStatus.ACTIVE)).thenReturn(Optional.of(product));
+    }
 
     @Nested
-    @DisplayName("Add Product Tests")
-    class AddProductTests {
+    class Search {
 
         @Test
-        void addProduct_Ok() {
-            when(productRepository.existsByNameIgnoreCase(anyString())).thenReturn(false);
-            when(categoryRepository.findById(anyLong())).thenReturn(Optional.of(category));
-            when(productRepository.save(any(Product.class))).thenReturn(product);
+        void withoutSort_sortsById() {
+            stubSearchResult();
 
-            ProductResponse result = productService.addProduct(productResponse);
+            service.search(null, FIRST_PAGE);
 
-            Assertions.assertNotNull(result);
-            Assertions.assertEquals("Product", result.getName());
-            Assertions.assertEquals(BigDecimal.valueOf(500), result.getPrice());
-            Assertions.assertEquals("Description", result.getDescription());
-            Assertions.assertEquals(10, result.getStock());
-
-            verify(productRepository).save(any(Product.class));
+            assertThat(capturedPageable().getSort()).isEqualTo(Sort.by("id"));
         }
 
         @Test
-        void addProduct_shouldThrow_ResourceConflictException_productAlreadyExists() {
-            when(productRepository.existsByNameIgnoreCase(anyString())).thenReturn(true);
+        void minPriceAboveMaxPrice_isRejectedBeforeQuerying() {
+            ProductFilterDto filter = new ProductFilterDto(null, null,
+                    new BigDecimal("50"), new BigDecimal("10"), null);
 
-            ResourceConflictException exception = Assertions.assertThrows(
-                    ResourceConflictException.class, () -> productService.addProduct(productResponse));
-
-            Assertions.assertNotNull(exception);
-            Assertions.assertEquals("Product name already exists", exception.getMessage());
-            verify(productRepository, never()).save(any());
+            assertThatThrownBy(() -> service.search(filter, FIRST_PAGE))
+                    .isInstanceOf(BadRequestException.class)
+                    .hasMessageContaining("minPrice");
+            verifyNoInteractions(productRepository);
         }
 
         @Test
-        void addProduct_shouldThrow_ResourceNotFoundException_categoryDoesNotExist() {
-            when(productRepository.existsByNameIgnoreCase(anyString())).thenReturn(false);
-            when(categoryRepository.findById(anyLong())).thenReturn(Optional.empty());
+        void equalMinAndMaxPrice_isAllowed() {
+            stubSearchResult();
+            ProductFilterDto filter = new ProductFilterDto(null, null,
+                    new BigDecimal("10"), new BigDecimal("10"), null);
 
-            ResourceNotFoundException exception = Assertions.assertThrows(
-                    ResourceNotFoundException.class, () -> productService.addProduct(productResponse)
-            );
+            service.search(filter, FIRST_PAGE);
 
-            Assertions.assertNotNull(exception);
-            Assertions.assertEquals("Category not found with id: 1", exception.getMessage());
-            verify(productRepository, never()).save(any());
+            capturedPageable();
         }
 
         @Test
-        void addProduct_NoCategoryId_ThrowsBadRequestException() {
-            productResponse.getCategory().setId(null);
+        void sortingByStock_isNotAllowedForCustomers() {
+            Pageable byStock = PageRequest.of(0, 20, Sort.by("stock"));
 
-            when(productRepository.existsByNameIgnoreCase(any())).thenReturn(false);
-
-            BadRequestException exception = Assertions
-                    .assertThrows(BadRequestException.class, () -> productService.addProduct(productResponse));
-
-            Assertions.assertEquals("Product must have category", exception.getMessage());
-            verify(categoryRepository, never()).findById(anyLong());
-            verify(productRepository, never()).save(any());
-        }
-
-        @Test
-        void addProduct_CategoryObjectIsNull_ThrowsBadRequestException() {
-            productResponse.setCategory(null);
-
-            when(productRepository.existsByNameIgnoreCase(any())).thenReturn(false);
-
-            BadRequestException exception = Assertions
-                    .assertThrows(BadRequestException.class, () -> productService.addProduct(productResponse));
-            Assertions.assertEquals("Product must have category", exception.getMessage());
-            verify(categoryRepository, never()).findById(anyLong());
-            verify(productRepository, never()).save(any());
+            assertThatThrownBy(() -> service.search(null, byStock))
+                    .isInstanceOf(BadRequestException.class);
         }
     }
 
     @Nested
-    @DisplayName("Update Product Tests")
-    class UpdateProductTests {
+    class AdminSearch {
 
         @Test
-        void updateProduct_Ok() {
-            ProductResponse request = new ProductResponse(1L, "New Product",
-                    "New Description", BigDecimal.valueOf(10), 1, categoryResponse);
+        void withoutSort_showsRecentlyUpdatedFirst() {
+            stubSearchResult();
 
-            when(productRepository.findById(anyLong())).thenReturn(Optional.of(product));
-            when(categoryRepository.findById(anyLong())).thenReturn(Optional.of(category));
-            when(productRepository.save(any(Product.class))).thenReturn(product);
+            service.adminSearch(null, FIRST_PAGE);
 
-            ProductResponse result = productService.updateProduct(1L, request);
-
-            Assertions.assertNotNull(result);
-            Assertions.assertEquals("New Product", result.getName());
-            Assertions.assertEquals(BigDecimal.valueOf(10), result.getPrice());
-            Assertions.assertEquals("New Description", result.getDescription());
-            Assertions.assertEquals(1, result.getStock());
-            verify(productRepository).save(any(Product.class));
+            assertThat(capturedPageable().getSort()).isEqualTo(
+                    Sort.by(Sort.Direction.DESC, "updatedAt").and(Sort.by(Sort.Direction.ASC, "id")));
         }
 
         @Test
-        void updateProduct_shouldThrowResourceNotFoundException_productNotFound() {
-            when(productRepository.findById(anyLong())).thenReturn(Optional.empty());
+        void adminMaySortByStock() {
+            stubSearchResult();
 
-            ResourceNotFoundException exception = Assertions.assertThrows(
-                    ResourceNotFoundException.class, () -> productService.updateProduct(1L, productResponse)
-            );
+            service.adminSearch(null, PageRequest.of(0, 20, Sort.by("stock")));
 
-            Assertions.assertNotNull(exception);
-            Assertions.assertEquals("Product id not found", exception.getMessage());
-            verify(productRepository, never()).save(any(Product.class));
+            assertThat(capturedPageable().getSort().getOrderFor("stock")).isNotNull();
         }
 
         @Test
-        void updateProduct_shouldThrowResourceNotFoundException_categoryNotFound() {
-            when(productRepository.findById(anyLong())).thenReturn(Optional.of(product));
-            when(categoryRepository.findById(anyLong())).thenReturn(Optional.empty());
+        void minPriceAboveMaxPrice_isRejected() {
+            AdminProductFilter filter = new AdminProductFilter(null, null,
+                    new BigDecimal("50"), new BigDecimal("10"), null, ProductStatus.ARCHIVED);
 
-            ResourceNotFoundException exception = Assertions.assertThrows(
-                    ResourceNotFoundException.class, () -> productService.updateProduct(1L, productResponse)
-            );
-
-            Assertions.assertNotNull(exception);
-            Assertions.assertEquals("Category not found", exception.getMessage());
-            verify(productRepository, never()).save(any(Product.class));
-        }
-
-        @Test
-        void updateProduct_categoryIdIsNull() {
-            productResponse.setCategory(null);
-            when(productRepository.findById(anyLong())).thenReturn(Optional.of(product));
-
-
-            Assertions.assertDoesNotThrow(() -> productService.updateProduct(1L, productResponse));
-            verify(productRepository).save(any(Product.class));
-            verify(categoryRepository, never()).findById(anyLong());
-        }
-
-        @Test
-        void updateProduct_categoryHasNoId() {
-            productResponse.getCategory().setId(null);
-            when(productRepository.findById(anyLong())).thenReturn(Optional.of(product));
-
-
-            Assertions.assertDoesNotThrow(() -> productService.updateProduct(1L, productResponse));
-            verify(productRepository).save(any(Product.class));
-            verify(categoryRepository, never()).findById(anyLong());
+            assertThatThrownBy(() -> service.adminSearch(filter, FIRST_PAGE))
+                    .isInstanceOf(BadRequestException.class);
         }
     }
 
     @Nested
-    @DisplayName("Reading Product Tests")
-    class ReadProductTests {
+    class AddProduct {
 
         @Test
-        void searchProduct_Ok() {
-            List<Product> productList = List.of(product);
-            Page<Product> pageOfProducts = new PageImpl<>(productList, PageRequest.of(0, 10), 1);
+        void savesTheProductInItsActiveCategory() {
+            Category shoes = new Category("Shoes");
+            when(productRepository.existsByNameIgnoreCase("Trail Runner")).thenReturn(false);
+            when(categoryRepository.findByIdAndStatus(CATEGORY_ID, CategoryStatus.ACTIVE))
+                    .thenReturn(Optional.of(shoes));
+            when(productRepository.saveAndFlush(any(Product.class))).thenAnswer(call -> call.getArgument(0));
 
-            ProductFilterDto filter = new ProductFilterDto("Product", 1L, BigDecimal.valueOf(100), BigDecimal.valueOf(1000), 5);
+            ProductResponse response = service.addProduct(createRequest("  Trail   Runner "));
 
-            when(productRepository.findAll(any(Specification.class), any(Pageable.class)))
-                    .thenReturn(pageOfProducts);
-
-            Page<ProductResponse> result = productService.search(filter, PageRequest.of(0, 10, Sort.by(Sort.Direction.ASC, "id")));
-
-            Assertions.assertNotNull(result);
-            Assertions.assertEquals(1, result.getTotalElements());
-            Assertions.assertEquals(1, result.getContent().size());
-            Assertions.assertEquals("Product", result.getContent().get(0).getName());
-            Assertions.assertEquals(BigDecimal.valueOf(500), result.getContent().get(0).getPrice());
-            Assertions.assertEquals("Description", result.getContent().get(0).getDescription());
-            Assertions.assertEquals(10, result.getContent().get(0).getStock());
-
-            verify(productRepository).findAll(any(Specification.class), any(Pageable.class));
+            assertThat(response.name()).isEqualTo("Trail Runner");
+            assertThat(response.price()).isEqualByComparingTo("99.90");
+            assertThat(response.stock()).isEqualTo(5);
+            assertThat(response.category().name()).isEqualTo("Shoes");
         }
 
         @Test
-        void searchProduct_withNameFilter() {
-            List<Product> productList = List.of(product);
-            Page<Product> pageOfProducts = new PageImpl<>(productList, PageRequest.of(0, 10), 1);
+        void duplicateName_isRejected_beforeTheCategoryIsEvenLoaded() {
+            when(productRepository.existsByNameIgnoreCase("Trail Runner")).thenReturn(true);
 
-            ProductFilterDto filter = new ProductFilterDto("Product", null, null, null, null);
-
-            when(productRepository.findAll(any(Specification.class), any(Pageable.class)))
-                    .thenReturn(pageOfProducts);
-
-            Page<ProductResponse> result = productService.search(filter, PageRequest.of(0, 10, Sort.by(Sort.Direction.ASC, "id")));
-
-            Assertions.assertNotNull(result);
-            Assertions.assertEquals(1, result.getContent().size());
-            Assertions.assertEquals("Product", result.getContent().get(0).getName());
-
-            verify(productRepository).findAll(any(Specification.class), any(Pageable.class));
+            assertThatThrownBy(() -> service.addProduct(createRequest("Trail Runner")))
+                    .isInstanceOf(ResourceConflictException.class)
+                    .hasMessageContaining("Trail Runner");
+            verifyNoInteractions(categoryRepository);
+            verify(productRepository, never()).saveAndFlush(any(Product.class));
         }
 
         @Test
-        void searchProduct_withCategoryIdFilter() {
-            List<Product> productList = List.of(product);
-            Page<Product> pageOfProducts = new PageImpl<>(productList, PageRequest.of(0, 10), 1);
+        void missingOrArchivedCategory_isNotFound() {
+            when(productRepository.existsByNameIgnoreCase("Trail Runner")).thenReturn(false);
+            when(categoryRepository.findByIdAndStatus(CATEGORY_ID, CategoryStatus.ACTIVE))
+                    .thenReturn(Optional.empty());
 
-            ProductFilterDto filter = new ProductFilterDto(null, 1L, null, null, null);
-
-            when(productRepository.findAll(any(Specification.class), any(Pageable.class)))
-                    .thenReturn(pageOfProducts);
-
-            Page<ProductResponse> result = productService.search(filter, PageRequest.of(0, 10, Sort.by(Sort.Direction.ASC, "id")));
-
-            Assertions.assertNotNull(result);
-            Assertions.assertEquals(1, result.getContent().size());
-            Assertions.assertEquals(1L, result.getContent().get(0).getId());
-
-            verify(productRepository).findAll(any(Specification.class), any(Pageable.class));
+            assertThatThrownBy(() -> service.addProduct(createRequest("Trail Runner")))
+                    .isInstanceOf(ResourceNotFoundException.class)
+                    .hasMessageContaining("Category");
+            verify(productRepository, never()).saveAndFlush(any(Product.class));
         }
 
         @Test
-        void searchProduct_withMinPriceFilter() {
-            List<Product> productList = List.of(product);
-            Page<Product> pageOfProducts = new PageImpl<>(productList, PageRequest.of(0, 10), 1);
+        void raceOnTheUniqueIndex_isTranslatedToConflict() {
+            when(productRepository.existsByNameIgnoreCase("Trail Runner")).thenReturn(false);
+            when(categoryRepository.findByIdAndStatus(CATEGORY_ID, CategoryStatus.ACTIVE))
+                    .thenReturn(Optional.of(new Category("Shoes")));
+            when(productRepository.saveAndFlush(any(Product.class)))
+                    .thenThrow(violationOf("uk_products_name_ci"));
 
-            ProductFilterDto filter = new ProductFilterDto(null, null, BigDecimal.valueOf(100), null, null);
-
-            when(productRepository.findAll(any(Specification.class), any(Pageable.class)))
-                    .thenReturn(pageOfProducts);
-
-            Page<ProductResponse> result = productService.search(filter, PageRequest.of(0, 10, Sort.by(Sort.Direction.ASC, "id")));
-
-            Assertions.assertNotNull(result);
-            Assertions.assertEquals(1, result.getContent().size());
-            Assertions.assertTrue(result.getContent().get(0).getPrice().compareTo(BigDecimal.valueOf(100)) >= 0);
-
-            verify(productRepository).findAll(any(Specification.class), any(Pageable.class));
+            assertThatThrownBy(() -> service.addProduct(createRequest("Trail Runner")))
+                    .isInstanceOf(ResourceConflictException.class);
         }
 
         @Test
-        void searchProduct_withMaxPriceFilter() {
-            List<Product> productList = List.of(product);
-            Page<Product> pageOfProducts = new PageImpl<>(productList, PageRequest.of(0, 10), 1);
-
-            ProductFilterDto filter = new ProductFilterDto(null, null, null, BigDecimal.valueOf(1000), null);
-
-            when(productRepository.findAll(any(Specification.class), any(Pageable.class)))
-                    .thenReturn(pageOfProducts);
-
-            Page<ProductResponse> result = productService.search(filter, PageRequest.of(0, 10, Sort.by(Sort.Direction.ASC, "id")));
-
-            Assertions.assertNotNull(result);
-            Assertions.assertEquals(1, result.getContent().size());
-            Assertions.assertTrue(result.getContent().get(0).getPrice().compareTo(BigDecimal.valueOf(1000)) <= 0);
-
-            verify(productRepository).findAll(any(Specification.class), any(Pageable.class));
-        }
-
-        @Test
-        void searchProduct_withStockFilter() {
-            List<Product> productList = List.of(product);
-            Page<Product> pageOfProducts = new PageImpl<>(productList, PageRequest.of(0, 10), 1);
-
-            ProductFilterDto filter = new ProductFilterDto(null, null, null, null, 5);
-
-            when(productRepository.findAll(any(Specification.class), any(Pageable.class)))
-                    .thenReturn(pageOfProducts);
-
-            Page<ProductResponse> result = productService.search(filter, PageRequest.of(0, 10, Sort.by(Sort.Direction.ASC, "id")));
-
-            Assertions.assertNotNull(result);
-            Assertions.assertEquals(1, result.getContent().size());
-            Assertions.assertTrue(result.getContent().get(0).getStock() >= 5);
-
-            verify(productRepository).findAll(any(Specification.class), any(Pageable.class));
-        }
-
-        @Test
-        void searchProduct_withMultipleFilters() {
-            List<Product> productList = List.of(product);
-            Page<Product> pageOfProducts = new PageImpl<>(productList, PageRequest.of(0, 10), 1);
-
-            ProductFilterDto filter = new ProductFilterDto("Product", 1L, BigDecimal.valueOf(100), BigDecimal.valueOf(1000), 5);
-
-            when(productRepository.findAll(any(Specification.class), any(Pageable.class)))
-                    .thenReturn(pageOfProducts);
-
-            Page<ProductResponse> result = productService.search(filter, PageRequest.of(0, 10, Sort.by(Sort.Direction.ASC, "id")));
-
-            Assertions.assertNotNull(result);
-            Assertions.assertEquals(1, result.getContent().size());
-            ProductResponse resultProduct = result.getContent().get(0);
-
-            Assertions.assertEquals("Product", resultProduct.getName());
-            Assertions.assertEquals(1L, resultProduct.getCategory().getId());
-            Assertions.assertTrue(resultProduct.getPrice().compareTo(BigDecimal.valueOf(100)) >= 0);
-            Assertions.assertTrue(resultProduct.getPrice().compareTo(BigDecimal.valueOf(1000)) <= 0);
-            Assertions.assertTrue(resultProduct.getStock() >= 5);
-
-            verify(productRepository).findAll(any(Specification.class), any(Pageable.class));
-        }
-
-        @Test
-        void searchProduct_withNullFilter() {
-            List<Product> productList = List.of(product);
-            Page<Product> pageOfProducts = new PageImpl<>(productList, PageRequest.of(0, 10), 1);
-
-            when(productRepository.findAll(any(Specification.class), any(Pageable.class)))
-                    .thenReturn(pageOfProducts);
-
-            Page<ProductResponse> result = productService.search(null, PageRequest.of(0, 10, Sort.by(Sort.Direction.ASC, "id")));
-
-            Assertions.assertNotNull(result);
-            Assertions.assertEquals(1, result.getContent().size());
-
-            verify(productRepository).findAll(any(Specification.class), any(Pageable.class));
-        }
-
-        @Test
-        void searchProduct_returnsEmptyPage() {
-            Page<Product> emptyPage = new PageImpl<>(List.of(), PageRequest.of(0, 10), 0);
-
-            ProductFilterDto filter = new ProductFilterDto("NonExistent", null, null, null, null);
-
-            when(productRepository.findAll(any(Specification.class), any(Pageable.class)))
-                    .thenReturn(emptyPage);
-
-            Page<ProductResponse> result = productService.search(filter, PageRequest.of(0, 10, Sort.by(Sort.Direction.ASC, "id")));
-
-            Assertions.assertNotNull(result);
-            Assertions.assertEquals(0, result.getTotalElements());
-            Assertions.assertEquals(0, result.getContent().size());
-
-            verify(productRepository).findAll(any(Specification.class), any(Pageable.class));
-        }
-
-        @Test
-        void searchProduct_withPagination_firstPage() {
-            List<Product> productList = List.of(product);
-            Page<Product> pageOfProducts = new PageImpl<>(productList, PageRequest.of(0, 10), 1);
-
-            ProductFilterDto filter = new ProductFilterDto(null, null, null, null, null);
-
-            when(productRepository.findAll(any(Specification.class), any(Pageable.class)))
-                    .thenReturn(pageOfProducts);
-
-            Page<ProductResponse> result = productService.search(filter, PageRequest.of(0, 10, Sort.by(Sort.Direction.ASC, "id")));
-
-            Assertions.assertNotNull(result);
-            Assertions.assertEquals(0, result.getNumber());
-            Assertions.assertEquals(10, result.getSize());
-            Assertions.assertTrue(result.isFirst());
-
-            verify(productRepository).findAll(any(Specification.class), any(Pageable.class));
-        }
-
-        @Test
-        void searchProduct_withPagination_secondPage() {
-            List<Product> productList = List.of(product);
-            Page<Product> pageOfProducts = new PageImpl<>(productList, PageRequest.of(1, 10), 2);
-
-            ProductFilterDto filter = new ProductFilterDto(null, null, null, null, null);
-
-            when(productRepository.findAll(any(Specification.class), any(Pageable.class)))
-                    .thenReturn(pageOfProducts);
-
-            Page<ProductResponse> result = productService.search(filter, PageRequest.of(1, 10, Sort.by(Sort.Direction.ASC, "id")));
-
-            Assertions.assertNotNull(result);
-            Assertions.assertEquals(1, result.getNumber());
-            Assertions.assertEquals(10, result.getSize());
-            Assertions.assertFalse(result.isFirst());
-
-            verify(productRepository).findAll(any(Specification.class), any(Pageable.class));
-        }
-
-        @Test
-        void getProductById_Ok() {
-            when(productRepository.findById(anyLong())).thenReturn(Optional.of(product));
-
-            ProductResponse result = productService.getProductById(1L);
-
-            Assertions.assertNotNull(result);
-            Assertions.assertEquals("Product", result.getName());
-            Assertions.assertEquals(BigDecimal.valueOf(500), result.getPrice());
-            Assertions.assertEquals("Description", result.getDescription());
-            Assertions.assertEquals(10, result.getStock());
-            Assertions.assertEquals(1, result.getId());
-
-            verify(productRepository).findById(1L);
-        }
-
-
-        @Test
-        void getProductById_throwsResourceNotFoundException_productNotFound() {
-            when(productRepository.findById(anyLong())).thenReturn(Optional.empty());
-
-            ResourceNotFoundException exception = Assertions.assertThrows(
-                    ResourceNotFoundException.class, () -> productService.getProductById(1L));
-
-            Assertions.assertNotNull(exception);
-            Assertions.assertEquals("Product id not found", exception.getMessage());
-
-            verify(productRepository, times(1)).findById(1L);
-        }
-
-        @Test
-        void existsByNameIgnoreCase_Ok() {
-            when(productRepository.existsByNameIgnoreCase(anyString())).thenReturn(true);
-            boolean result = productService.existsByNameIgnoreCase("Product");
-
-            Assertions.assertTrue(result);
-
-            verify(productRepository).existsByNameIgnoreCase(anyString());
-        }
-
-    }
-
-    @Nested
-    @DisplayName("Paging Tests")
-    class PagingTests {
-
-        @Test
-        void search_withValidPageable_returnsPage() {
-            Page<Product> page = new PageImpl<>(java.util.List.of(product), PageRequest.of(0, 10), 1);
-            ProductFilterDto filter = new ProductFilterDto();
-
-            when(productRepository.findAll(any(Specification.class), any(Pageable.class)))
-                    .thenReturn(page);
-
-            Page<ProductResponse> result = productService.search(filter, PageRequest.of(0, 10, Sort.by(Sort.Direction.ASC, "id")));
-
-            Assertions.assertNotNull(result);
-            Assertions.assertEquals(1, result.getTotalElements());
-            Assertions.assertEquals(1, result.getContent().size());
-        }
-
-        @Test
-        void search_withInvalidSort_throwsBadRequest() {
-            ProductFilterDto filter = new ProductFilterDto();
-
-            Assertions.assertThrows(BadRequestException.class, () ->
-                    productService.search(filter, PageRequest.of(0, 10, Sort.by(Sort.Direction.ASC, "invalidField")))
-            );
+        void nullRequest_isRejected() {
+            assertThatThrownBy(() -> service.addProduct(null))
+                    .isInstanceOf(BadRequestException.class);
+            verifyNoInteractions(productRepository, categoryRepository);
         }
     }
 
     @Nested
-    @DisplayName("Delete product Tests")
-    class DeleteProductTests {
+    class UpdateProduct {
 
         @Test
-        void deleteProductById_Ok() {
-            when(productRepository.existsById(anyLong())).thenReturn(true);
-            productService.deleteProduct(1L);
-            verify(productRepository).deleteById(anyLong());
+        void changesNameDescriptionPriceAndCategory() {
+            Product product = aProduct().named("Old Name").build();
+            Category bags = new Category("Bags");
+            when(productRepository.existsByNameIgnoreCaseAndIdNot("New Name", ID)).thenReturn(false);
+            givenActiveProduct(product);
+            when(categoryRepository.findByIdAndStatus(CATEGORY_ID, CategoryStatus.ACTIVE))
+                    .thenReturn(Optional.of(bags));
+
+            ProductResponse response = service.updateProduct(ID, updateRequest("New Name"));
+
+            assertThat(product.getName()).isEqualTo("New Name");
+            assertThat(product.getDescription()).isEqualTo("New description");
+            assertThat(product.getPrice()).isEqualByComparingTo("49.50");
+            assertThat(product.getCategory()).isSameAs(bags);
+            assertThat(response.category().name()).isEqualTo("Bags");
+            verify(productRepository).flush();
         }
 
+        @Test
+        void nameTakenByAnotherProduct_isRejected_withoutLoadingTheProduct() {
+            when(productRepository.existsByNameIgnoreCaseAndIdNot("Taken", ID)).thenReturn(true);
+
+            assertThatThrownBy(() -> service.updateProduct(ID, updateRequest("Taken")))
+                    .isInstanceOf(ResourceConflictException.class);
+            verify(productRepository, never()).findByIdAndStatus(anyLong(), any());
+        }
 
         @Test
-        void deleteProductById_shouldThrowResourceNotFoundException_productIdNotFound() {
-            when(productRepository.existsById(anyLong())).thenReturn(false);
+        void missingOrArchivedProduct_isNotFound() {
+            when(productRepository.existsByNameIgnoreCaseAndIdNot("New Name", ID)).thenReturn(false);
+            when(productRepository.findByIdAndStatus(ID, ProductStatus.ACTIVE)).thenReturn(Optional.empty());
 
-            ResourceNotFoundException exception = Assertions.assertThrows(
-                    ResourceNotFoundException.class, () -> productService.deleteProduct(1L)
-            );
+            assertThatThrownBy(() -> service.updateProduct(ID, updateRequest("New Name")))
+                    .isInstanceOf(ResourceNotFoundException.class);
+        }
 
-            Assertions.assertNotNull(exception);
-            Assertions.assertEquals("Product id not found", exception.getMessage());
+        @Test
+        void raceOnTheUniqueIndex_isTranslatedToConflict() {
+            when(productRepository.existsByNameIgnoreCaseAndIdNot("New Name", ID)).thenReturn(false);
+            when(productRepository.findByIdAndStatus(ID, ProductStatus.ACTIVE))
+                    .thenReturn(Optional.of(aProduct().build()));
+            when(categoryRepository.findByIdAndStatus(CATEGORY_ID, CategoryStatus.ACTIVE))
+                    .thenReturn(Optional.of(new Category("Bags")));
+            doThrow(violationOf("uk_products_name_ci")).when(productRepository).flush();
 
-            verify(productRepository, never()).deleteById(anyLong());
+            assertThatThrownBy(() -> service.updateProduct(ID, updateRequest("New Name")))
+                    .isInstanceOf(ResourceConflictException.class)
+                    .hasMessageContaining("New Name");
+        }
+
+        @Test
+        void nullRequest_isRejected() {
+            assertThatThrownBy(() -> service.updateProduct(ID, null))
+                    .isInstanceOf(BadRequestException.class);
+        }
+    }
+
+    @Nested
+    class AdjustStock {
+
+        @Test
+        void loadsTheProductWithARowLock_andAppliesTheDelta() {
+            Product product = aProduct().withStock(10).build();
+            when(productRepository.findByIdForUpdate(ID)).thenReturn(Optional.of(product));
+
+            ProductResponse response = service.adjustStock(ID, -4);
+
+            assertThat(response.stock()).isEqualTo(6);
+            verify(productRepository, never()).findById(anyLong());
+        }
+
+        @Test
+        void deltaBelowZero_isRejected_andKeepsTheStock() {
+            Product product = aProduct().withStock(10).build();
+            when(productRepository.findByIdForUpdate(ID)).thenReturn(Optional.of(product));
+
+            assertThatThrownBy(() -> service.adjustStock(ID, -11))
+                    .isInstanceOf(DomainValidationException.class);
+            assertThat(product.getStock()).isEqualTo(10);
+        }
+
+        @Test
+        void missingProduct_isNotFound() {
+            when(productRepository.findByIdForUpdate(ID)).thenReturn(Optional.empty());
+
+            assertThatThrownBy(() -> service.adjustStock(ID, 5))
+                    .isInstanceOf(ResourceNotFoundException.class);
+        }
+    }
+
+    @Nested
+    class Lifecycle {
+
+        @Test
+        void delete_archivesTheProduct() {
+            Product product = aProduct().build();
+            givenActiveProduct(product);
+
+            service.deleteProduct(ID);
+
+            assertThat(product.getStatus()).isEqualTo(ProductStatus.ARCHIVED);
+        }
+
+        @Test
+        void delete_missingProduct_isNotFound() {
+            when(productRepository.findByIdAndStatus(ID, ProductStatus.ACTIVE)).thenReturn(Optional.empty());
+
+            assertThatThrownBy(() -> service.deleteProduct(ID))
+                    .isInstanceOf(ResourceNotFoundException.class);
+        }
+
+        @Test
+        void activate_findsArchivedProducts_andMakesThemActive() {
+            Product product = aProduct().build();
+            product.archive();
+            when(productRepository.findById(ID)).thenReturn(Optional.of(product));
+
+            service.activateProduct(ID);
+
+            assertThat(product.isActive()).isTrue();
+        }
+
+        @Test
+        void activate_missingProduct_isNotFound() {
+            when(productRepository.findById(ID)).thenReturn(Optional.empty());
+
+            assertThatThrownBy(() -> service.activateProduct(ID))
+                    .isInstanceOf(ResourceNotFoundException.class);
+        }
+    }
+
+    @Nested
+    class Reads {
+
+        @Test
+        void getProductById_seesOnlyActiveProducts() {
+            when(productRepository.findByIdAndStatus(ID, ProductStatus.ACTIVE)).thenReturn(Optional.empty());
+
+            assertThatThrownBy(() -> service.getProductById(ID))
+                    .isInstanceOf(ResourceNotFoundException.class);
+            verify(productRepository, never()).findById(anyLong());
+        }
+
+        @Test
+        void getProductForAdmin_seesArchivedProducts_withTheirStatus() {
+            Product product = aProduct().build();
+            product.archive();
+            when(productRepository.findById(ID)).thenReturn(Optional.of(product));
+
+            ProductAdminResponse response = service.getProductForAdmin(ID);
+
+            assertThat(response.status()).isEqualTo(ProductStatus.ARCHIVED);
+        }
+
+        @Test
+        void existsByNameIgnoreCase_normalizesBeforeQuerying() {
+            when(productRepository.existsByNameIgnoreCase("trail runner")).thenReturn(true);
+
+            assertThat(service.existsByNameIgnoreCase("  trail   runner ")).isTrue();
         }
     }
 }

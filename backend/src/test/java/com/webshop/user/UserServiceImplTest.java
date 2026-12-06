@@ -1,315 +1,222 @@
 package com.webshop.user;
 
-import com.webshop.authentification.LoginRequest;
-import com.webshop.authentification.RegisterRequest;
-import com.webshop.cart.CartRepository;
+import com.webshop.common.exceptions.BadRequestException;
+import com.webshop.common.exceptions.ResourceConflictException;
 import com.webshop.common.exceptions.ResourceNotFoundException;
-import org.junit.jupiter.api.*;
+import org.hibernate.exception.ConstraintViolationException;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 
-import java.util.List;
+import java.sql.SQLException;
 import java.util.Optional;
 
-import static org.mockito.ArgumentMatchers.anyString;
+import static com.webshop.support.TestData.aUser;
+import static com.webshop.support.TestData.withId;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
-public class UserServiceImplTest {
+class UserServiceImplTest {
 
     @Mock
     private UserRepository userRepository;
 
-    @Mock
-    private PasswordEncoder passwordEncoder;
-
-    @Mock
-    private CartRepository cartRepository;
-
     @InjectMocks
-    private UserServiceImpl userServiceImpl;
+    private UserServiceImpl service;
 
-    private UserDTO userDTO;
-    private User user;
-    private RegisterRequest registerRequest;
-    private LoginRequest loginRequest;
-
-    @BeforeEach
-    void setUp() {
-        userDTO = new UserDTO(1L, "user", "user@gmail.com", "USER");
-        user = new User(1L, "user@gmail.com", "user", "Password", "USER");
-        registerRequest = new RegisterRequest("user", "user@gmail.com", "password");
-        loginRequest = new LoginRequest("user", "password");
+    private static DataIntegrityViolationException violationOf(String constraint) {
+        SQLException sqlError = new SQLException("duplicate key value violates unique constraint");
+        return new DataIntegrityViolationException("could not execute statement",
+                new ConstraintViolationException("could not execute statement", sqlError, constraint));
     }
 
-
     @Nested
-    @DisplayName("Find user Tests")
-    class FindUserTests {
+    class CreateUser {
 
         @Test
-        void findUserByEmail_Ok() {
-            when(userRepository.findByEmail(anyString())).thenReturn(Optional.of(user));
+        void normalizesTheIdentity_andAlwaysCreatesARegularUser() {
+            when(userRepository.existsByEmail("ana@test.local")).thenReturn(false);
+            when(userRepository.existsByUsername("ana")).thenReturn(false);
+            when(userRepository.saveAndFlush(any(User.class)))
+                    .thenAnswer(invocation -> withId(invocation.getArgument(0, User.class), 1L));
 
-            UserDTO result = userServiceImpl.findUserByEmail("user@gmail.com");
+            UserResponse created = service.createUser(" Ana@Test.LOCAL ", "  ANA ", "hash");
 
-            Assertions.assertNotNull(result);
-            Assertions.assertEquals(result.getEmail(), userDTO.getEmail());
-            Assertions.assertEquals(result.getUsername(), userDTO.getUsername());
-            Assertions.assertEquals(result.getRole(), userDTO.getRole());
-
-            verify(userRepository).findByEmail(anyString());
+            ArgumentCaptor<User> saved = ArgumentCaptor.forClass(User.class);
+            verify(userRepository).saveAndFlush(saved.capture());
+            assertThat(saved.getValue().getRole()).isEqualTo(UserRole.USER);
+            assertThat(saved.getValue().getPasswordHash()).isEqualTo("hash");
+            assertThat(created.id()).isEqualTo(1L);
+            assertThat(created.email()).isEqualTo("ana@test.local");
+            assertThat(created.username()).isEqualTo("ana");
         }
 
         @Test
-        void findUserByEmail_shouldThrowResourceNotFoundException() {
-            when(userRepository.findByEmail(anyString())).thenReturn(Optional.empty());
+        void takenEmail_isAConflict_andNothingIsSaved() {
+            when(userRepository.existsByEmail("ana@test.local")).thenReturn(true);
 
-            ResourceNotFoundException exception = Assertions.assertThrows(
-                    ResourceNotFoundException.class, () -> userServiceImpl.findUserByEmail("user@gmail.com")
-            );
-
-            Assertions.assertNotNull(exception);
-            Assertions.assertEquals("User not found", exception.getMessage());
-
-            verify(userRepository).findByEmail(anyString());
+            assertThatThrownBy(() -> service.createUser("ana@test.local", "ana", "hash"))
+                    .isInstanceOf(ResourceConflictException.class)
+                    .hasMessage("Email is already registered");
+            verify(userRepository, never()).saveAndFlush(any());
         }
 
         @Test
-        void findUserByUsername_Ok() {
-            when(userRepository.findByUsername(anyString())).thenReturn(Optional.of(user));
+        void takenUsername_isAConflict_andNothingIsSaved() {
+            when(userRepository.existsByEmail("ana@test.local")).thenReturn(false);
+            when(userRepository.existsByUsername("ana")).thenReturn(true);
 
-            UserDTO result = userServiceImpl.findUserByUsername("user@gmail.com");
-
-            Assertions.assertNotNull(result);
-            Assertions.assertEquals(result.getEmail(), userDTO.getEmail());
-            Assertions.assertEquals(result.getUsername(), userDTO.getUsername());
-            Assertions.assertEquals(result.getRole(), userDTO.getRole());
-
-            verify(userRepository).findByUsername(anyString());
+            assertThatThrownBy(() -> service.createUser("ana@test.local", "ana", "hash"))
+                    .isInstanceOf(ResourceConflictException.class)
+                    .hasMessage("Username is already taken");
+            verify(userRepository, never()).saveAndFlush(any());
         }
 
         @Test
-        void findUserByUsername_shouldThrowResourceNotFoundException() {
-            when(userRepository.findByUsername(anyString())).thenReturn(Optional.empty());
+        void lostRaceOnEmail_isTranslatedIntoTheSameConflict() {
+            when(userRepository.existsByEmail("ana@test.local")).thenReturn(false);
+            when(userRepository.existsByUsername("ana")).thenReturn(false);
+            when(userRepository.saveAndFlush(any(User.class))).thenThrow(violationOf("uk_users_email"));
 
-            ResourceNotFoundException exception = Assertions.assertThrows(
-                    ResourceNotFoundException.class, () -> userServiceImpl.findUserByUsername("user")
-            );
-
-            Assertions.assertNotNull(exception);
-            Assertions.assertEquals("User not found", exception.getMessage());
-
-            verify(userRepository).findByUsername(anyString());
+            assertThatThrownBy(() -> service.createUser("ana@test.local", "ana", "hash"))
+                    .isInstanceOf(ResourceConflictException.class)
+                    .hasMessage("Email is already registered");
         }
 
         @Test
-        void getAllUsers_shouldReturnListOfUsers() {
-            when(userRepository.findAll()).thenReturn(List.of(user));
+        void lostRaceOnUsername_isTranslatedIntoTheSameConflict() {
+            when(userRepository.existsByEmail("ana@test.local")).thenReturn(false);
+            when(userRepository.existsByUsername("ana")).thenReturn(false);
+            when(userRepository.saveAndFlush(any(User.class))).thenThrow(violationOf("uk_users_username"));
 
-            List<UserDTO> result = userServiceImpl.getAllUsers();
+            assertThatThrownBy(() -> service.createUser("ana@test.local", "ana", "hash"))
+                    .isInstanceOf(ResourceConflictException.class)
+                    .hasMessage("Username is already taken");
+        }
 
-            Assertions.assertNotNull(result);
-            Assertions.assertEquals(result.getFirst().getEmail(), userDTO.getEmail());
-            Assertions.assertEquals(result.getFirst().getUsername(), userDTO.getUsername());
-            Assertions.assertEquals(result.getFirst().getRole(), userDTO.getRole());
-            verify(userRepository).findAll();
+        @Test
+        void anyOtherConstraintViolation_isNotHidden() {
+            DataIntegrityViolationException unexpected = violationOf("ck_users_role");
+            when(userRepository.existsByEmail("ana@test.local")).thenReturn(false);
+            when(userRepository.existsByUsername("ana")).thenReturn(false);
+            when(userRepository.saveAndFlush(any(User.class))).thenThrow(unexpected);
+
+            assertThatThrownBy(() -> service.createUser("ana@test.local", "ana", "hash"))
+                    .isSameAs(unexpected);
         }
     }
 
     @Nested
-    @DisplayName("Validation, login and Register tests")
-    class ValidationTests {
+    class Lookups {
 
         @Test
-        void validateRegistration_shouldThrow_DataIntegrityValidationException_EmailExists()
-                throws Exception {
+        void currentUser_thatNoLongerExists_isNotFound() {
+            when(userRepository.findById(7L)).thenReturn(Optional.empty());
 
-            when(userRepository.existsByEmail(anyString())).thenReturn(true);
-
-            DataIntegrityViolationException exception = Assertions.assertThrows(
-                    DataIntegrityViolationException.class,
-                    () -> userServiceImpl.validateRegistration("user@gmail.com", "user")
-            );
-
-            Assertions.assertNotNull(exception);
-            Assertions.assertEquals("Email already exists", exception.getMessage());
-
-            verify(userRepository).existsByEmail(anyString());
+            assertThatThrownBy(() -> service.getCurrentUser(7L))
+                    .isInstanceOf(ResourceNotFoundException.class);
         }
 
         @Test
-        void validateRegistration_shouldThrow_DataIntegrityValidationException_UsernameExists()
-                throws Exception {
+        void findByEmail_normalizesTheInput() {
+            when(userRepository.findByEmail("ana@test.local"))
+                    .thenReturn(Optional.of(withId(aUser().named("ana").build(), 3L)));
 
-            when(userRepository.existsByEmail(anyString())).thenReturn(false);
-            when(userRepository.existsByUsername(anyString())).thenReturn(true);
-
-            DataIntegrityViolationException exception = Assertions.assertThrows(
-                    DataIntegrityViolationException.class,
-                    () -> userServiceImpl.validateRegistration("user@gmail.com", "user")
-            );
-
-            Assertions.assertNotNull(exception);
-            Assertions.assertEquals("Username already exists", exception.getMessage());
-
-            verify(userRepository).existsByEmail(anyString());
-            verify(userRepository).existsByUsername(anyString());
+            assertThat(service.findUserByEmail("  ANA@test.local ").id()).isEqualTo(3L);
         }
 
         @Test
-        void login_Ok() {
-            when(userRepository.findByUsername(anyString())).thenReturn(Optional.of(user));
-            when(passwordEncoder.matches(anyString(), anyString())).thenReturn(true);
+        void findByUsername_normalizesTheInput() {
+            when(userRepository.findByUsername("ana"))
+                    .thenReturn(Optional.of(withId(aUser().named("ana").build(), 3L)));
 
-            User user = userServiceImpl.login(loginRequest);
-
-            Assertions.assertNotNull(user);
-            Assertions.assertEquals("user", user.getUsername());
-
-            verify(userRepository).findByUsername(anyString());
+            assertThat(service.findUserByUsername(" Ana ").username()).isEqualTo("ana");
         }
 
         @Test
-        void login_shouldThrow_BadCredentialsException_UserNotFound() throws Exception {
-            when(userRepository.findByUsername(anyString())).thenReturn(Optional.empty());
+        void unknownEmail_isNotFound() {
+            when(userRepository.findByEmail("ghost@test.local")).thenReturn(Optional.empty());
 
-            org.springframework.security.authentication.BadCredentialsException exception = Assertions.assertThrows(
-                    org.springframework.security.authentication.BadCredentialsException.class, () -> userServiceImpl.login(loginRequest)
-            );
-
-            Assertions.assertNotNull(exception);
-            Assertions.assertEquals("Invalid credentials", exception.getMessage());
-            verify(userRepository).findByUsername(anyString());
-            verifyNoInteractions(passwordEncoder);
-        }
-
-        @Test
-        void login_shouldThrow_BadCredentialsException_PasswordDoesntMatch() throws Exception {
-            when(userRepository.findByUsername(anyString())).thenReturn(Optional.of(user));
-            when(passwordEncoder.matches(anyString(), anyString())).thenReturn(false);
-
-            org.springframework.security.authentication.BadCredentialsException exception = Assertions.assertThrows(
-                    org.springframework.security.authentication.BadCredentialsException.class, () -> userServiceImpl.login(loginRequest)
-            );
-
-            Assertions.assertNotNull(exception);
-            Assertions.assertEquals("Invalid credentials", exception.getMessage());
-            verify(userRepository).findByUsername(anyString());
-            verify(passwordEncoder).matches(anyString(), anyString());
-        }
-
-
-        @Test
-        void registerUser_Ok() {
-            when(userRepository.existsByEmail(anyString())).thenReturn(false);
-            when(userRepository.existsByUsername(anyString())).thenReturn(false);
-            when(passwordEncoder.encode(anyString())).thenReturn("encodedPassword");
-
-            when(userRepository.save(any(User.class))).thenReturn(user);
-
-            User result = userServiceImpl.register(registerRequest);
-
-            Assertions.assertNotNull(result);
-            Assertions.assertEquals("user", result.getUsername());
-            Assertions.assertEquals("user@gmail.com", result.getEmail());
-
-            verify(userRepository).existsByEmail(anyString());
-            verify(userRepository).existsByUsername(anyString());
-            verify(passwordEncoder).encode(anyString());
-        }
-
-        @Test
-        void registerUser_shouldThrow_DataIntegrityValidationException_EmailExists()
-                throws Exception {
-            when(userRepository.existsByEmail(anyString())).thenReturn(true);
-
-            DataIntegrityViolationException exception = Assertions.assertThrows(
-                    DataIntegrityViolationException.class,
-                    () -> userServiceImpl.register(registerRequest)
-            );
-
-            Assertions.assertNotNull(exception);
-            Assertions.assertEquals("Email already exists", exception.getMessage());
-            verify(userRepository).existsByEmail(anyString());
-        }
-
-        @Test
-        void registerUser_shouldThrow_DataIntegrityValidationException_UsernameExists()
-                throws Exception {
-            when(userRepository.existsByEmail(anyString())).thenReturn(false);
-            when(userRepository.existsByUsername(anyString())).thenReturn(true);
-
-            DataIntegrityViolationException exception = Assertions.assertThrows(
-                    DataIntegrityViolationException.class,
-                    () -> userServiceImpl.register(registerRequest)
-            );
-
-            Assertions.assertNotNull(exception);
-            Assertions.assertEquals("Username already exists", exception.getMessage());
-            verify(userRepository).existsByEmail(anyString());
-            verify(userRepository).existsByUsername(anyString());
+            assertThatThrownBy(() -> service.findUserByEmail("ghost@test.local"))
+                    .isInstanceOf(ResourceNotFoundException.class);
         }
     }
 
     @Nested
-    @DisplayName("Delete user Tests")
-    class DeleteUserTests {
+    class Listing {
 
         @Test
-        void deleteUserById_Ok() {
-            when(userRepository.findById(anyLong())).thenReturn(Optional.of(user));
-            when(cartRepository.existsByUserId(anyLong())).thenReturn(true);
+        void sortingByAFieldOutsideTheAllowList_isRejected() {
+            Pageable sneaky = PageRequest.of(0, 20, Sort.by("passwordHash"));
 
-            userServiceImpl.deleteUserById(anyLong());
-            verify(userRepository).findById(anyLong());
-            verify(cartRepository).deleteByUserId(anyLong());
-            verify(cartRepository).existsByUserId(anyLong());
+            assertThatThrownBy(() -> service.getAllUsers(sneaky))
+                    .isInstanceOf(BadRequestException.class);
+            verify(userRepository, never()).findAll(any(Pageable.class));
         }
 
         @Test
-        void deleteUserById_shouldThrow_ResourceNotFoundException_UserNotFound()
-                throws Exception {
-            when(userRepository.findById(anyLong())).thenReturn(Optional.empty());
+        void withoutSort_sortsById_soPagesAreStable() {
+            when(userRepository.findAll(any(Pageable.class))).thenReturn(Page.empty());
 
-            ResourceNotFoundException exception = Assertions.assertThrows(
-                    ResourceNotFoundException.class, () -> userServiceImpl.deleteUserById(anyLong())
-            );
+            service.getAllUsers(PageRequest.of(0, 20));
 
-            Assertions.assertNotNull(exception);
-            Assertions.assertEquals("User not found", exception.getMessage());
-            verify(userRepository).findById(anyLong());
+            ArgumentCaptor<Pageable> used = ArgumentCaptor.forClass(Pageable.class);
+            verify(userRepository).findAll(used.capture());
+            Sort.Order byId = used.getValue().getSort().getOrderFor("id");
+            assertThat(byId).isNotNull();
+            assertThat(byId.getDirection()).isEqualTo(Sort.Direction.ASC);
+        }
+    }
+
+    @Nested
+    class EnablingAndDisabling {
+
+        @Test
+        void adminCannotDisableTheirOwnAccount() {
+            assertThatThrownBy(() -> service.disableUser(1L, 1L))
+                    .isInstanceOf(BadRequestException.class);
+            verifyNoInteractions(userRepository);
         }
 
         @Test
-        void deleteUserById_CheckCartDeletion()
-                throws Exception {
-            when(userRepository.findById(anyLong())).thenReturn(Optional.of(user));
-            when(cartRepository.existsByUserId(anyLong())).thenReturn(true);
+        void disablingAnotherUser_marksThemDisabled() {
+            User user = withId(aUser().build(), 5L);
+            when(userRepository.findById(5L)).thenReturn(Optional.of(user));
 
-            Assertions.assertDoesNotThrow(() -> userServiceImpl.deleteUserById(1L));
+            service.disableUser(5L, 1L);
 
-            verify(userRepository, times(1)).findById(1L);
-            verify(cartRepository, times(1)).existsByUserId(1L);
-            verify(cartRepository, times(1)).deleteByUserId(1L);
-            verify(userRepository, times(1)).delete(user);
+            assertThat(user.isActive()).isFalse();
         }
 
         @Test
-        void deleteUserById_NoCart()
-                throws Exception {
-            when(userRepository.findById(anyLong())).thenReturn(Optional.of(user));
-            when(cartRepository.existsByUserId(anyLong())).thenReturn(false);
+        void enabling_reactivatesTheUser() {
+            User user = withId(aUser().build(), 5L);
+            user.disable();
+            when(userRepository.findById(5L)).thenReturn(Optional.of(user));
 
-            Assertions.assertDoesNotThrow(() -> userServiceImpl.deleteUserById(1L));
+            service.enableUser(5L);
 
-            verify(userRepository, times(1)).findById(1L);
-            verify(cartRepository, times(1)).existsByUserId(1L);
-            verify(userRepository, times(1)).delete(user);
+            assertThat(user.isActive()).isTrue();
+        }
+
+        @Test
+        void disablingAnUnknownUser_isNotFound() {
+            when(userRepository.findById(5L)).thenReturn(Optional.empty());
+
+            assertThatThrownBy(() -> service.disableUser(5L, 1L))
+                    .isInstanceOf(ResourceNotFoundException.class);
         }
     }
 }
