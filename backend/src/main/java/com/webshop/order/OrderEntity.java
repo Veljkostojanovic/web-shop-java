@@ -1,5 +1,6 @@
 package com.webshop.order;
 
+import com.webshop.common.exceptions.DomainValidationException;
 import com.webshop.common.exceptions.ResourceConflictException;
 import com.webshop.common.persistence.AuditableEntity;
 import com.webshop.product.Product;
@@ -21,6 +22,7 @@ import java.util.Objects;
 @Entity
 @Table(name = "orders")
 public class OrderEntity extends AuditableEntity {
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -35,6 +37,9 @@ public class OrderEntity extends AuditableEntity {
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
     private OrderStatus status;
+
+    @Column(name = "stripe_session_id")
+    private String stripeSessionId;
 
     @Version
     @Column(nullable = false)
@@ -62,6 +67,20 @@ public class OrderEntity extends AuditableEntity {
 
     public List<OrderItem> getOrderItems() {
         return Collections.unmodifiableList(orderItems);
+    }
+
+    public boolean isPending() {
+        return status == OrderStatus.PENDING;
+    }
+
+    public void attachStripeSession(String sessionId) {
+        if (!isPending()) {
+            throw new ResourceConflictException("Order " + id + " is " + status + " and cannot start a payment");
+        }
+        if (sessionId == null || sessionId.isBlank()) {
+            throw new DomainValidationException("Stripe session id is required");
+        }
+        this.stripeSessionId = sessionId;
     }
 
     public void markPaid() {

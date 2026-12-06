@@ -22,6 +22,7 @@
         <java.version>25</java.version>
         <jjwt.version>0.12.6</jjwt.version>
         <lombok.version>1.18.42</lombok.version>
+        <stripe.version>33.3.0</stripe.version>                                     <!-- NEW -->
     </properties>
 
     <dependencies>
@@ -87,6 +88,13 @@
             <scope>runtime</scope>
         </dependency>
 
+        <!-- Stripe -->                                                                <!-- NEW -->
+        <dependency>
+            <groupId>com.stripe</groupId>
+            <artifactId>stripe-java</artifactId>
+            <version>${stripe.version}</version>
+        </dependency>
+
         <!-- Swagger -->
         <dependency>
             <groupId>org.springdoc</groupId>
@@ -122,19 +130,19 @@
             <scope>test</scope>
         </dependency>
 
-        <dependency>                                                                    <!-- ADDED -->
+        <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-testcontainers</artifactId>
             <scope>test</scope>
         </dependency>
 
-        <dependency>                                                                    <!-- ADDED -->
+        <dependency>
             <groupId>org.testcontainers</groupId>
             <artifactId>junit-jupiter</artifactId>
             <scope>test</scope>
         </dependency>
 
-        <dependency>                                                                    <!-- ADDED -->
+        <dependency>
             <groupId>org.testcontainers</groupId>
             <artifactId>postgresql</artifactId>
             <scope>test</scope>
@@ -166,7 +174,7 @@
                 </configuration>
             </plugin>
 
-            <plugin>                                                                    <!-- ADDED -->
+            <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-failsafe-plugin</artifactId>
                 <configuration>

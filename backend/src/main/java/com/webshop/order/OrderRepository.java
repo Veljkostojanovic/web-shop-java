@@ -26,4 +26,8 @@ public interface OrderRepository extends JpaRepository<OrderEntity, Long>, JpaSp
 
     @Query("select i.product.id from OrderItem i where i.order.id = :orderId")
     List<Long> findProductIdsByOrderId(@Param("orderId") Long orderId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select o from OrderEntity o where o.stripeSessionId = :sessionId")
+    Optional<OrderEntity> findByStripeSessionIdForUpdate(@Param("sessionId") String sessionId);
 }
