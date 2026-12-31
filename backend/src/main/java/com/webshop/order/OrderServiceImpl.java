@@ -9,9 +9,11 @@ import com.webshop.common.exceptions.ResourceNotFoundException;
 import com.webshop.common.util.SafePageables;
 import com.webshop.product.Product;
 import com.webshop.product.ProductRepository;
+import com.webshop.product.ProductsChangedEvent;
 import com.webshop.user.UserRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
@@ -40,6 +42,7 @@ public class OrderServiceImpl implements OrderService {
     private final CartRepository cartRepository;
     private final UserRepository userRepository;
     private final ProductRepository productRepository;
+    private final ApplicationEventPublisher events;
 
     private static ResourceConflictException emptyCart() {
         return new ResourceConflictException("Cannot check out an empty cart");
@@ -90,6 +93,7 @@ public class OrderServiceImpl implements OrderService {
 
         OrderEntity saved = orderRepository.save(order);
         cart.clear();
+        events.publishEvent(ProductsChangedEvent.of(lockedProducts.keySet()));
 
         log.info("Order placed: id={}, userId={}, lines={}, total={}",
                 saved.getId(), userId, saved.getOrderItems().size(), saved.getTotalAmount());
@@ -199,5 +203,6 @@ public class OrderServiceImpl implements OrderService {
         for (OrderItem line : order.getOrderItems()) {
             lockedProducts.get(line.getProduct().getId()).increaseStock(line.getQuantity());
         }
+        events.publishEvent(ProductsChangedEvent.of(productIds));
     }
 }

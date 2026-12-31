@@ -1,5 +1,6 @@
 package com.webshop.category;
 
+import com.webshop.cache.CacheNames;
 import com.webshop.common.exceptions.BadRequestException;
 import com.webshop.common.exceptions.ResourceConflictException;
 import com.webshop.common.exceptions.ResourceNotFoundException;
@@ -10,6 +11,8 @@ import com.webshop.product.ProductRepository;
 import com.webshop.product.ProductStatus;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.cache.annotation.Cacheable;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -32,6 +35,7 @@ public class CategoryServiceImpl implements CategoryService {
 
     private final CategoryRepository categoryRepository;
     private final ProductRepository productRepository;
+    private final ApplicationEventPublisher events;
 
     private static RuntimeException translateNameConflict(DataIntegrityViolationException e) {
         return ConstraintViolations.isViolationOf(e, NAME_CONSTRAINT)
@@ -87,12 +91,14 @@ public class CategoryServiceImpl implements CategoryService {
             throw translateNameConflict(e);
         }
 
+        events.publishEvent(new CategoryChangedEvent(categoryId, true));
         log.info("Category updated: id={}, oldName={}, newName={}", categoryId, oldName, existing.getName());
         return CategoryMapper.toResponse(existing);
     }
 
     @Override
     @Transactional(readOnly = true)
+    @Cacheable(cacheNames = CacheNames.CATEGORY, key = "#categoryId", sync = true)
     public CategoryResponse getCategoryById(Long categoryId) {
         return CategoryMapper.toResponse(findActiveCategory(categoryId));
     }
@@ -128,6 +134,7 @@ public class CategoryServiceImpl implements CategoryService {
         }
 
         category.archive();
+        events.publishEvent(new CategoryChangedEvent(categoryId, false));
         log.info("Category archived: id={}", categoryId);
     }
 
@@ -139,6 +146,7 @@ public class CategoryServiceImpl implements CategoryService {
                 .orElseThrow(() -> new ResourceNotFoundException("Category not found with ID: " + categoryId));
 
         category.activate();
+        events.publishEvent(new CategoryChangedEvent(categoryId, false));
         log.info("Category activated: id={}", categoryId);
         return CategoryMapper.toResponse(category);
     }
