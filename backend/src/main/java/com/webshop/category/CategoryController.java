@@ -1,56 +1,69 @@
 package com.webshop.category;
 
+import com.webshop.common.dto.ExistsResponse;
 import jakarta.validation.Valid;
-import lombok.AllArgsConstructor;
-import org.springframework.http.HttpStatus;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
+import lombok.RequiredArgsConstructor;
+import org.springdoc.core.annotations.ParameterObject;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
-import java.util.List;
+import java.net.URI;
 
-// http://localhost:8080/api/categories
-@AllArgsConstructor
+@RequiredArgsConstructor
 @RestController
-@RequestMapping("/api/categories")
+@RequestMapping("/api/v1/categories")
 public class CategoryController {
 
     private final CategoryService categoryService;
 
-    @PostMapping
-    public ResponseEntity<CategoryDTO> addCategory(@Valid @RequestBody  CategoryDTO categoryDTO){
-        CategoryDTO savedCategoryDTO = categoryService.addCategory(categoryDTO);
-        return ResponseEntity.status(HttpStatus.CREATED).body(savedCategoryDTO);
-    }
-
     @GetMapping("/{id}")
-    public ResponseEntity<CategoryDTO> getCategoryById(@PathVariable long id){
-        CategoryDTO categoryById = categoryService.getCategoryById(id);
-        return ResponseEntity.ok().body(categoryById);
+    public ResponseEntity<CategoryResponse> getCategoryById(@PathVariable @Positive Long id) {
+        CategoryResponse categoryById = categoryService.getCategoryById(id);
+        return ResponseEntity.ok(categoryById);
     }
 
     @GetMapping
-    public ResponseEntity<List<CategoryDTO>> getAllCategories(){
-        List<CategoryDTO> categoryDTOs = categoryService.getAllCategories();
-        return ResponseEntity.ok().body(categoryDTOs);
+    public ResponseEntity<Page<CategoryResponse>> getAllCategories(@ParameterObject Pageable pageable) {
+        Page<CategoryResponse> page = categoryService.getAllCategories(pageable);
+        return ResponseEntity.ok(page);
+    }
+
+    @PostMapping
+    public ResponseEntity<CategoryResponse> addCategory(@RequestBody @Valid CategoryCreateRequest categoryCreateRequest) {
+        CategoryResponse savedCategoryResponse = categoryService.addCategory(categoryCreateRequest);
+        URI location = ServletUriComponentsBuilder.fromCurrentRequest().path("/{id}")
+                .buildAndExpand(savedCategoryResponse.id())
+                .toUri();
+
+        return ResponseEntity.created(location).body(savedCategoryResponse);
     }
 
     @PutMapping("/{id}")
-    public ResponseEntity<CategoryDTO> updateCategory(@PathVariable long id, @Valid @RequestBody  CategoryDTO categoryDTO){
-        CategoryDTO savedCategoryDTO = categoryService.updateCategory(id, categoryDTO);
-        return ResponseEntity.ok().body(savedCategoryDTO);
+    public ResponseEntity<CategoryResponse> updateCategory(@PathVariable @Positive Long id,
+                                                           @RequestBody @Valid CategoryUpdateRequest categoryUpdateRequest) {
+        CategoryResponse updated = categoryService.updateCategory(id, categoryUpdateRequest);
+        return ResponseEntity.ok(updated);
+    }
+
+    @PostMapping("/{id}/activate")
+    public ResponseEntity<CategoryResponse> activateCategory(@PathVariable @Positive Long id) {
+        return ResponseEntity.ok(categoryService.activateCategory(id));
     }
 
     @DeleteMapping("/{id}")
-    public ResponseEntity<Void> deleteCategoryById(@PathVariable long id){
+    public ResponseEntity<Void> deleteCategory(@PathVariable @Positive Long id) {
         categoryService.deleteCategory(id);
         return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/exists")
-    public ResponseEntity<Void> categoryExistsByNameIgnoreCase(@RequestParam String name) {
-        if(!categoryService.existsByNameIgnoreCase(name)){
-            return ResponseEntity.notFound().build();
-        }
-        return ResponseEntity.ok().build();
+    public ResponseEntity<ExistsResponse> categoryExistsByNameIgnoreCase(@RequestParam @NotBlank @Size(max = Category.MAX_NAME_LENGTH) String name) {
+        return ResponseEntity.ok(new ExistsResponse(categoryService.existsByNameIgnoreCase(name)));
     }
 }

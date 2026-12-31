@@ -1,12 +1,22 @@
 package com.webshop.category;
 
-import java.util.List;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 
 public interface CategoryService {
-    CategoryDTO addCategory(CategoryDTO categoryDTO);
-    CategoryDTO updateCategory(Long categoryId, CategoryDTO categoryDTO);
-    CategoryDTO getCategoryById(Long categoryId);
-    List<CategoryDTO> getAllCategories();
+    CategoryResponse addCategory(CategoryCreateRequest categoryCreateRequest);
+
+    Page<CategoryAdminResponse> adminSearch(CategoryStatus status, Pageable pageable);
+
+    CategoryResponse updateCategory(Long categoryId, CategoryUpdateRequest categoryUpdateRequest);
+
+    CategoryResponse getCategoryById(Long categoryId);
+
+    Page<CategoryResponse> getAllCategories(Pageable pageable);
+
     void deleteCategory(Long categoryId);
+
+    CategoryResponse activateCategory(Long categoryId);
+
     boolean existsByNameIgnoreCase(String name);
 }

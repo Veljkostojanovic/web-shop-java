@@ -1,71 +1,85 @@
 package com.webshop.order;
 
-import jakarta.persistence.criteria.Fetch;
-import jakarta.persistence.criteria.JoinType;
-import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.jpa.domain.Specification;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
+import java.time.Instant;
 
-public class OrderSpecification {
+final class OrderSpecification {
 
-    public static Specification<OrderEntity> buildSpecification(OrderFilterDto filter) {
-        return (root, query, cb) -> {
-
-            if (query.getResultType() != Long.class && query.getResultType() != long.class) {
-                Fetch<OrderEntity, OrderItem> itemsFetch = root.fetch("orderItems", JoinType.LEFT);
-                itemsFetch.fetch("product", JoinType.LEFT);
-
-                query.distinct(true);
-            }
-
-            Predicate predicate = cb.conjunction();
-
-            if (filter.getUserId() != null) {
-                predicate = cb.and(predicate, cb.equal(root.get("user").get("id"), filter.getUserId()));
-            }
-            if (filter.getStatus() != null) {
-                predicate = cb.and(predicate, cb.equal(root.get("status"), filter.getStatus()));
-            }
-            if (filter.getStartDate() != null) {
-                predicate = cb.and(predicate, cb.greaterThanOrEqualTo(root.get("orderDate"), filter.getStartDate()));
-            }
-            if (filter.getEndDate() != null) {
-                predicate = cb.and(predicate, cb.lessThanOrEqualTo(root.get("orderDate"), filter.getEndDate()));
-            }
-            if (filter.getMinPrice() != null) {
-                predicate = cb.and(predicate, cb.greaterThanOrEqualTo(root.get("totalAmount"), filter.getMinPrice()));
-            }
-            if (filter.getMaxPrice() != null) {
-                predicate = cb.and(predicate, cb.lessThanOrEqualTo(root.get("totalAmount"), filter.getMaxPrice()));
-            }
-
-            return predicate;
-        };
+    private OrderSpecification() {
     }
 
-    private static Specification<OrderEntity> hasUserId(Long userId) {
-        return (root, query, cb) -> userId == null ? null : cb.equal(root.get("user").get("id"), userId);
+    static Specification<OrderEntity> forCustomer(Long userId, OrderFilter filter) {
+        Specification<OrderEntity> spec = belongsTo(userId);
+        if (filter == null) {
+            return spec;
+        }
+        return withCommonFilters(spec, filter.status(), filter.createdFrom(), filter.createdTo(),
+                filter.minTotal(), filter.maxTotal());
+    }
+
+    static Specification<OrderEntity> forAdmin(AdminOrderFilter filter) {
+        Specification<OrderEntity> spec = allOrders();
+        if (filter == null) {
+            return spec;
+        }
+        if (filter.userId() != null) {
+            spec = spec.and(belongsTo(filter.userId()));
+        }
+        return withCommonFilters(spec, filter.status(), filter.createdFrom(), filter.createdTo(),
+                filter.minTotal(), filter.maxTotal());
+    }
+
+    private static Specification<OrderEntity> withCommonFilters(Specification<OrderEntity> spec,
+                                                                OrderStatus status,
+                                                                Instant createdFrom,
+                                                                Instant createdTo,
+                                                                BigDecimal minTotal,
+                                                                BigDecimal maxTotal) {
+        if (status != null) {
+            spec = spec.and(hasStatus(status));
+        }
+        if (createdFrom != null) {
+            spec = spec.and(createdAtOrAfter(createdFrom));
+        }
+        if (createdTo != null) {
+            spec = spec.and(createdBefore(createdTo));
+        }
+        if (minTotal != null) {
+            spec = spec.and(totalAtLeast(minTotal));
+        }
+        if (maxTotal != null) {
+            spec = spec.and(totalAtMost(maxTotal));
+        }
+        return spec;
+    }
+
+    private static Specification<OrderEntity> allOrders() {
+        return (root, query, cb) -> cb.conjunction();
+    }
+
+    private static Specification<OrderEntity> belongsTo(Long userId) {
+        return (root, query, cb) -> cb.equal(root.get("user").get("id"), userId);
     }
 
     private static Specification<OrderEntity> hasStatus(OrderStatus status) {
-        return (root, query, cb) -> status == null ? null : cb.equal(root.get("status"), status);
+        return (root, query, cb) -> cb.equal(root.get("status"), status);
     }
 
-    private static Specification<OrderEntity> createdAfter(LocalDateTime startDate) {
-        return (root, query, cb) -> startDate == null ? null : cb.greaterThanOrEqualTo(root.get("orderDate"), startDate);
+    private static Specification<OrderEntity> createdAtOrAfter(Instant from) {
+        return (root, query, cb) -> cb.greaterThanOrEqualTo(root.get("createdAt"), from);
     }
 
-    private static Specification<OrderEntity> createdBefore(LocalDateTime endDate) {
-        return (root, query, cb) -> endDate == null ? null : cb.lessThanOrEqualTo(root.get("orderDate"), endDate);
+    private static Specification<OrderEntity> createdBefore(Instant to) {
+        return (root, query, cb) -> cb.lessThan(root.get("createdAt"), to);
     }
 
-    private static Specification<OrderEntity> priceGreaterThanOrEqual(BigDecimal minPrice) {
-        return (root, query, cb) -> minPrice == null ? null : cb.greaterThanOrEqualTo(root.get("totalAmount"), minPrice);
+    private static Specification<OrderEntity> totalAtLeast(BigDecimal min) {
+        return (root, query, cb) -> cb.greaterThanOrEqualTo(root.get("totalAmount"), min);
     }
 
-    private static Specification<OrderEntity> priceLessThanOrEqual(BigDecimal maxPrice) {
-        return (root, query, cb) -> maxPrice == null ? null : cb.lessThanOrEqualTo(root.get("totalAmount"), maxPrice);
+    private static Specification<OrderEntity> totalAtMost(BigDecimal max) {
+        return (root, query, cb) -> cb.lessThanOrEqualTo(root.get("totalAmount"), max);
     }
 }

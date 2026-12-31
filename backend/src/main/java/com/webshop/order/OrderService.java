@@ -4,7 +4,21 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 
 public interface OrderService {
-    OrderDTO createOrder(Long userId);
-    OrderDTO getOrderById(Long orderId);
-    Page<OrderDTO> getOrdersByUserId(OrderFilterDto filter, Pageable pageable);
+    OrderResponse createOrder(Long userId);
+
+    OrderResponse getOrder(Long orderId, Long userId);
+
+    Page<OrderResponse> getOrdersForUser(Long userId, OrderFilter filter, Pageable pageable);
+
+    OrderResponse cancelOrder(Long orderId, Long userId);
+
+    Page<OrderAdminResponse> adminSearch(AdminOrderFilter filter, Pageable pageable);
+
+    OrderAdminResponse getOrderForAdmin(Long orderId);
+
+    OrderAdminResponse shipOrder(Long orderId);
+
+    OrderAdminResponse deliverOrder(Long orderId);
+
+    OrderAdminResponse cancelOrderAsAdmin(Long orderId);
 }

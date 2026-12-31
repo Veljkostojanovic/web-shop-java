@@ -1,52 +1,47 @@
 package com.webshop.cart;
 
+import com.webshop.JWT.UserPrincipal;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Positive;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
 @RequiredArgsConstructor
-@RequestMapping("/api/carts")
+@RequestMapping("/api/v1/cart")
 public class CartController {
+
     private final CartService cartService;
 
-    @GetMapping("/{userId}")
-    public ResponseEntity<CartDTO> getCart(@PathVariable Long userId) {
-        return ResponseEntity.ok(cartService.getOrCreateCart(userId));
+    @GetMapping
+    public ResponseEntity<CartResponse> getCart(@AuthenticationPrincipal UserPrincipal user) {
+        return ResponseEntity.ok(cartService.getCart(user.getId()));
     }
 
-    @PostMapping("/{userId}/items")
-    public ResponseEntity<CartDTO> addProductToCart(
-            @PathVariable Long userId,
-            @Valid @RequestBody AddItemRequest request
-    ){
-        CartDTO updatedCart = cartService.addProductToCart(userId, request.getProductId(), request.getQuantity());
-        return ResponseEntity.ok(updatedCart);
+    @PostMapping("/items")
+    public ResponseEntity<CartResponse> addItemToCart(@AuthenticationPrincipal UserPrincipal user,
+                                                      @RequestBody @Valid AddCartItemRequest request) {
+        return ResponseEntity.ok(cartService.addProductToCart(user.getId(), request.productId(), request.quantity()));
     }
 
-    @PutMapping("/{userId}/items/{productId}")
-    public ResponseEntity<CartDTO> updateItemQuantity(
-            @PathVariable Long userId,
-            @PathVariable Long productId,
-            @RequestParam int quantity) {
-
-        CartDTO updatedCart = cartService.updateItemQuantity(userId, productId, quantity);
-        return ResponseEntity.ok(updatedCart);
+    @PutMapping("/items/{productId}")
+    public ResponseEntity<CartResponse> updateItemQuantity(@AuthenticationPrincipal UserPrincipal user,
+                                                           @PathVariable @Positive Long productId,
+                                                           @RequestBody @Valid UpdateCartItemRequest request) {
+        return ResponseEntity.ok(cartService.updateItemQuantity(user.getId(), productId, request.quantity()));
     }
 
-    @DeleteMapping("/{userId}/items/{productId}")
-    public ResponseEntity<CartDTO> removeItemFromCart(
-            @PathVariable Long userId,
-            @PathVariable Long productId) {
-
-        CartDTO updatedCart = cartService.removeItemFromCart(userId, productId);
-        return ResponseEntity.ok(updatedCart);
+    @DeleteMapping("/items/{productId}")
+    public ResponseEntity<CartResponse> removeItemFromCart(@AuthenticationPrincipal UserPrincipal user,
+                                                           @PathVariable @Positive Long productId) {
+        return ResponseEntity.ok(cartService.removeItemFromCart(user.getId(), productId));
     }
 
-    @DeleteMapping("/{userId}")
-    public ResponseEntity<Void> clearCart(@PathVariable Long userId) {
-        cartService.clearCart(userId);
+    @DeleteMapping
+    public ResponseEntity<Void> clearCart(@AuthenticationPrincipal UserPrincipal user) {
+        cartService.clearCart(user.getId());
         return ResponseEntity.noContent().build();
     }
 }

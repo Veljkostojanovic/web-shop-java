@@ -1,125 +1,100 @@
 package com.webshop.cart;
 
-import com.webshop.cartItem.CartItem;
-import com.webshop.cartItem.CartItemDTO;
+import com.webshop.common.exceptions.CartItemNotFoundException;
 import com.webshop.common.exceptions.ResourceNotFoundException;
 import com.webshop.product.Product;
 import com.webshop.product.ProductRepository;
+import com.webshop.product.ProductStatus;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
-import java.math.BigDecimal;
-import java.util.List;
-import java.util.Map;
-import java.util.stream.Collectors;
+import org.springframework.transaction.annotation.Transactional;
 
-@RequiredArgsConstructor
+import java.util.Optional;
+
+@Slf4j
 @Service
-public class CartServiceImpl implements CartService{
+@RequiredArgsConstructor
+@PreAuthorize("isAuthenticated()")
+public class CartServiceImpl implements CartService {
 
     private final CartRepository cartRepository;
     private final ProductRepository productRepository;
 
     @Override
-    public CartDTO getOrCreateCart(Long userId) {
-        Cart cart = getCartEntity(userId);
-        return mapToDTO(cart);
+    @Transactional(readOnly = true)
+    public CartResponse getCart(Long userId) {
+        return cartRepository.findWithItemsByUserId(userId)
+                .map(CartMapper::toResponse)
+                .orElseGet(CartMapper::emptyResponse);
+
     }
 
     @Override
-    public CartDTO addProductToCart(Long userId, Long productId, int quantity) {
-        Cart cart = getCartEntity(userId);
+    @Transactional
+    public CartResponse addProductToCart(Long userId, Long productId, int quantity) {
+        Cart cart = lockOrCreateCart(userId);
+        Product product = productRepository.findByIdAndStatus(productId, ProductStatus.ACTIVE)
+                .orElseThrow(() -> new ResourceNotFoundException("Product not found with ID: " + productId));
 
-        Product product = productRepository.findById(productId)
-                .orElseThrow(() -> new ResourceNotFoundException("Product not found with id: " + productId));
+        cart.addItem(product, quantity);
 
-        cart.getItems().stream()
-                .filter(item -> item.getProductId().equals(product.getId()))
-                .findFirst()
-                .ifPresentOrElse(
-                        existingItem -> existingItem.setQuantity(existingItem.getQuantity() + quantity),
-                        () -> {
-                            CartItem newItem = new CartItem();
-                            newItem.setCart(cart);
-                            newItem.setProductId(productId);
-                            newItem.setQuantity(quantity);
-                            cart.getItems().add(newItem);
-                        }
-                );
-        Cart savedCart = cartRepository.save(cart);
-        return mapToDTO(savedCart);
+        log.info("Cart item added: userId={}, productId={}, quantity={}", userId, productId, quantity);
+        return CartMapper.toResponse(cart);
     }
 
     @Override
-    public CartDTO updateItemQuantity(Long userId, Long productId, int quantity) {
-        Cart cart = getCartEntity(userId);
+    @Transactional
+    public CartResponse updateItemQuantity(Long userId, Long productId, int quantity) {
+        Cart cart = lockExistingCart(userId)
+                .orElseThrow(() -> new CartItemNotFoundException(productId));
 
-        cart.getItems().stream()
-                .filter(item -> item.getProductId().equals(productId))
-                .findFirst()
-                .ifPresent( item-> {
-                    if (quantity <= 0) {
-                        cart.getItems().remove(item);
-                    } else {
-                        item.setQuantity(quantity);
-                    }
-                });
+        cart.changeItemQuantity(productId, quantity);
 
-        return mapToDTO(cartRepository.save(cart));
+        log.info("Cart item updated: userId={}, productId={}, quantity={}", userId, productId, quantity);
+        return CartMapper.toResponse(cart);
     }
 
     @Override
-    public CartDTO removeItemFromCart(Long userId, Long productId) {
-        Cart cart = getCartEntity(userId);
-        cart.getItems().removeIf(item->item.getProductId().equals(productId));
-        Cart savedCart = cartRepository.save(cart);
-        return mapToDTO(savedCart);
+    @Transactional
+    public CartResponse removeItemFromCart(Long userId, Long productId) {
+        Optional<Cart> cart = lockExistingCart(userId);
+        if (cart.isEmpty()) {
+            return CartMapper.emptyResponse();
+        }
+
+        if (cart.get().removeItem(productId)) {
+            log.info("Cart item removed: userId={}, productId={}", userId, productId);
+        }
+        return CartMapper.toResponse(cart.get());
     }
 
     @Override
+    @Transactional
     public void clearCart(Long userId) {
-        cartRepository.findByUserId(userId)
-                .ifPresent( cart -> {
-                    cart.getItems().clear();
-                    cartRepository.save(cart);
-                });
+        lockExistingCart(userId).ifPresent(cart -> {
+            cart.clear();
+            log.info("Cart cleared: userId={}", userId);
+        });
     }
 
-    private Cart getCartEntity(Long userId) {
-        return cartRepository.findByUserId(userId)
-                .orElseGet(() -> {
-                    Cart newCart = new Cart();
-                    newCart.setUserId(userId);
-                    return cartRepository.save(newCart);
-                });
+    private Cart lockOrCreateCart(Long userId) {
+        if (cartRepository.findByUserIdForUpdate(userId).isEmpty()) {
+            cartRepository.insertIfAbsent(userId);
+            cartRepository.findByUserIdForUpdate(userId)
+                    .orElseThrow(() -> new IllegalStateException("Cart for user " + userId + " could not be created"));
+        }
+        return loadItems(userId);
     }
 
+    private Optional<Cart> lockExistingCart(Long userId) {
+        return cartRepository.findByUserIdForUpdate(userId)
+                .map(locked -> loadItems(userId));
+    }
 
-    private CartDTO mapToDTO(Cart cart) {
-        List<Long> productIds = cart.getItems().stream()
-                .map(CartItem::getProductId)
-                .toList();
-
-        Map<Long, Product> productMap = productRepository.findAllById(productIds)
-                .stream().collect(Collectors.toMap(Product::getId, p -> p));
-
-        List<CartItemDTO> itemDTOs = cart.getItems().stream()
-                .map(item -> {
-                    Product product = productMap.get(item.getProductId());
-
-                    BigDecimal price = product.getPrice().multiply(BigDecimal.valueOf(item.getQuantity()));
-
-                    return new CartItemDTO(
-                            product.getId(),
-                            product.getName(),
-                            product.getPrice(),
-                            item.getQuantity(),
-                            price
-                    );
-                }).toList();
-        BigDecimal totalPrice = itemDTOs.stream()
-                .map(CartItemDTO::getTotalPrice)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-
-        return new CartDTO(itemDTOs, totalPrice);
+    private Cart loadItems(Long userId) {
+        return cartRepository.findWithItemsByUserId(userId)
+                .orElseThrow(() -> new IllegalStateException("Locked cart for user " + userId + " disappeared"));
     }
 }

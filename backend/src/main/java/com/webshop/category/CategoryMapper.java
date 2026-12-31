@@ -1,19 +1,33 @@
 package com.webshop.category;
 
-public class CategoryMapper {
+public final class CategoryMapper {
 
-    public static CategoryDTO toDTO(Category category) {
-        if(category == null) return null;
-        CategoryDTO categoryDTO = new CategoryDTO();
-        categoryDTO.setId(category.getId());
-        categoryDTO.setName(category.getName());
-        return categoryDTO;
+    private CategoryMapper() {
     }
 
-    public static Category toEntity(CategoryDTO categoryDTO) {
-        if(categoryDTO == null) return null;
-        Category category = new Category();
-        category.setName(categoryDTO.getName());
-        return category;
+    public static CategoryResponse toResponse(Category category) {
+        if (category == null) return null;
+
+        return new CategoryResponse(
+                category.getId(),
+                category.getName()
+        );
+    }
+
+    public static CategoryAdminResponse toAdminResponse(Category category) {
+        if (category == null) return null;
+
+        return new CategoryAdminResponse(
+                category.getId(),
+                category.getName(),
+                category.getStatus(),
+                category.getCreatedAt(),
+                category.getUpdatedAt()
+        );
+    }
+
+    public static Category toEntity(CategoryCreateRequest categoryCreateRequest) {
+        if (categoryCreateRequest == null) return null;
+        return new Category(categoryCreateRequest.name());
     }
 }

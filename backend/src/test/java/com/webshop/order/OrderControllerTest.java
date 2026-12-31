@@ -2,27 +2,47 @@ package com.webshop.order;
 
 import com.webshop.JWT.CustomUserDetailsService;
 import com.webshop.JWT.JwtService;
+import com.webshop.common.exceptions.GlobalExceptionHandler;
+import com.webshop.common.exceptions.ResourceConflictException;
 import com.webshop.common.exceptions.ResourceNotFoundException;
-import org.junit.jupiter.api.BeforeEach;
+import com.webshop.config.ApiSecurityErrorHandler;
+import com.webshop.config.SecurityConfig;
+import com.webshop.config.SpringDataConfig;
+import com.webshop.support.WithMockPrincipal;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
+import org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration;
+import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.context.annotation.Import;
-import org.springframework.http.MediaType;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.List;
+
+import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @WebMvcTest(OrderController.class)
-@AutoConfigureMockMvc(addFilters = false)
-@Import({com.fasterxml.jackson.databind.ObjectMapper.class, com.webshop.common.exceptions.GlobalExceptionHandler.class})
+@ImportAutoConfiguration(exclude = UserDetailsServiceAutoConfiguration.class)
+@Import({SecurityConfig.class, ApiSecurityErrorHandler.class, GlobalExceptionHandler.class,
+        SpringDataConfig.class})
+@TestPropertySource(properties = "app.cors.allowed-origin=http://localhost:5173")
 class OrderControllerTest {
+
+    private static final String ORDERS = "/api/v1/orders";
+    private static final Instant PLACED = Instant.parse("2026-11-26T10:00:00Z");
+
     @Autowired
     private MockMvc mockMvc;
 
@@ -30,115 +50,125 @@ class OrderControllerTest {
     private OrderService orderService;
 
     @MockitoBean
-    private CustomUserDetailsService customUserDetailsService;
-
-    @MockitoBean
     private JwtService jwtService;
 
-    private OrderDTO orderDTO;
+    @MockitoBean
+    private CustomUserDetailsService userDetailsService;
 
-    @BeforeEach
-    void setUp() {
-        OrderItemDTO orderItemDTO = new OrderItemDTO(
-                1L,
-                "Test Product",
-                BigDecimal.valueOf(50),
-                2,
-                BigDecimal.valueOf(100)
-        );
-
-        orderDTO = new OrderDTO(
-                100L,
-                LocalDateTime.now(),
-                BigDecimal.valueOf(100),
-                List.of(orderItemDTO)
-        );
-    }
-
-    /*@Test
-    void checkout_ValidRequest_ReturnsOkAndOrderDTO() throws Exception {
-        when(orderService.createOrder(anyLong())).thenReturn(orderDTO);
-
-        mockMvc.perform(post("/api/orders/checkout")
-                        .param("UserId", "1")
-                        .contentType(MediaType.APPLICATION_JSON))
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.orderId").value(100L))
-                .andExpect(jsonPath("$.totalAmount").value(100.00))
-                .andExpect(jsonPath("$.items[0].productId").value(1L))
-                .andExpect(jsonPath("$.items[0].quantity").value(2));
-
-        verify(orderService, times(1)).createOrder(1L);
-    }*/
-
-    /*@Test
-    void checkout_EmptyCartOrNoStock_ThrowsBadRequest() throws Exception {
-        when(orderService.createOrder(anyLong()))
-                .thenThrow(new IllegalArgumentException("Cannot checkout with an empty cart!"));
-
-        mockMvc.perform(post("/api/orders/checkout")
-                        .param("UserId", "1")
-                        .contentType(MediaType.APPLICATION_JSON))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").value("Cannot checkout with an empty cart!"));
-    }*/
-
-    @Test
-    void getOrder_ExistingOrder_ReturnsOkAndOrderDTO() throws Exception {
-        when(orderService.getOrderById(anyLong())).thenReturn(orderDTO);
-
-        mockMvc.perform(get("/api/orders/{orderId}", 100L)
-                        .contentType(MediaType.APPLICATION_JSON))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.orderId").value(100L))
-                .andExpect(jsonPath("$.totalAmount").value(100.00));
-
-        verify(orderService, times(1)).getOrderById(100L);
+    private static OrderResponse order(OrderStatus status) {
+        OrderItemResponse line = new OrderItemResponse(3L, "Trail Runner", new BigDecimal("99.90"), 2,
+                new BigDecimal("199.80"));
+        return new OrderResponse(42L, status, new BigDecimal("199.80"), PLACED, PLACED, List.of(line));
     }
 
     @Test
-    void getOrder_OrderNotFound_ThrowsResourceNotFoundException() throws Exception {
-        when(orderService.getOrderById(anyLong()))
-                .thenThrow(new ResourceNotFoundException("Order not found with id: 999"));
+    void anonymous_cannotPlaceOrReadOrders() throws Exception {
+        mockMvc.perform(post(ORDERS)).andExpect(status().isUnauthorized());
+        mockMvc.perform(get(ORDERS)).andExpect(status().isUnauthorized());
 
-        mockMvc.perform(get("/api/orders/{orderId}", 999L)
-                        .contentType(MediaType.APPLICATION_JSON))
-                .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.message").value("Order not found with id: 999"));
+        verifyNoInteractions(orderService);
     }
 
-    @Test
-    void getOrdersByUserId_ExistingOrders_ReturnsOkAndList() throws Exception {
-        org.springframework.data.domain.Page<OrderDTO> page = new org.springframework.data.domain.PageImpl<>(List.of(orderDTO));
-        OrderFilterDto filter = new OrderFilterDto();
-        filter.setUserId(1L);
+    @Nested
+    @WithMockPrincipal(id = 7)
+    class AsCustomer {
 
-        when(orderService.getOrdersByUserId(any(OrderFilterDto.class), any(org.springframework.data.domain.Pageable.class)))
-                .thenReturn(page);
+        @Test
+        void placingAnOrder_answers201_withTheLocationOfTheNewOrder() throws Exception {
+            when(orderService.createOrder(7L)).thenReturn(order(OrderStatus.PENDING));
 
-        mockMvc.perform(get("/api/orders/user").param("userId", "1")
-                        .contentType(MediaType.APPLICATION_JSON))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.content[0].orderId").value(100L))
-                .andExpect(jsonPath("$.content[0].totalAmount").value(100.00));
+            mockMvc.perform(post(ORDERS))
+                    .andExpect(status().isCreated())
+                    .andExpect(header().string("Location", "http://localhost/api/v1/orders/42"))
+                    .andExpect(jsonPath("$.id").value(42))
+                    .andExpect(jsonPath("$.status").value("PENDING"))
+                    .andExpect(jsonPath("$.items[0].productName").value("Trail Runner"))
+                    .andExpect(jsonPath("$.createdAt").value("2026-11-26T10:00:00Z"));
+        }
 
-        verify(orderService, times(1)).getOrdersByUserId(any(OrderFilterDto.class), any(org.springframework.data.domain.Pageable.class));
-    }
+        @Test
+        void checkingOutAnEmptyCart_isAConflict() throws Exception {
+            when(orderService.createOrder(7L)).thenThrow(new ResourceConflictException("Cannot check out an empty cart"));
 
-    @Test
-    void getOrdersByUserId_NoOrders_ReturnsOkAndEmptyList() throws Exception {
-        org.springframework.data.domain.Page<OrderDTO> page = new org.springframework.data.domain.PageImpl<>(List.of());
-        OrderFilterDto filter = new OrderFilterDto();
-        filter.setUserId(1L);
+            mockMvc.perform(post(ORDERS))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.message").value("Cannot check out an empty cart"));
+        }
 
-        when(orderService.getOrdersByUserId(any(OrderFilterDto.class), any(org.springframework.data.domain.Pageable.class)))
-                .thenReturn(page);
+        @Test
+        void listingOrders_usesTheUserFromTheToken_andTheFilter() throws Exception {
+            when(orderService.getOrdersForUser(eq(7L), any(OrderFilter.class), any(Pageable.class)))
+                    .thenReturn(new PageImpl<>(List.of(order(OrderStatus.PAID)), PageRequest.of(0, 20), 1));
 
-        mockMvc.perform(get("/api/orders/user").param("userId", "1")
-                        .contentType(MediaType.APPLICATION_JSON))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.content").isEmpty());
+            mockMvc.perform(get(ORDERS).param("status", "PAID").param("minTotal", "100"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.content[0].status").value("PAID"))
+                    .andExpect(jsonPath("$.page.totalElements").value(1));
 
-        verify(orderService, times(1)).getOrdersByUserId(any(OrderFilterDto.class), any(org.springframework.data.domain.Pageable.class));
+            verify(orderService).getOrdersForUser(eq(7L),
+                    argThat(filter -> filter.status() == OrderStatus.PAID
+                            && filter.minTotal().compareTo(new BigDecimal("100")) == 0),
+                    any(Pageable.class));
+        }
+
+        @Test
+        void negativeMinTotal_isRejectedWith400() throws Exception {
+            mockMvc.perform(get(ORDERS).param("minTotal", "-1"))
+                    .andExpect(status().isBadRequest());
+
+            verifyNoInteractions(orderService);
+        }
+
+        @Test
+        void unknownStatus_isRejectedWith400() throws Exception {
+            mockMvc.perform(get(ORDERS).param("status", "LOST"))
+                    .andExpect(status().isBadRequest());
+
+            verifyNoInteractions(orderService);
+        }
+
+        @Test
+        void readsOneOrder_scopedToTheUserInTheToken() throws Exception {
+            when(orderService.getOrder(42L, 7L)).thenReturn(order(OrderStatus.PENDING));
+
+            mockMvc.perform(get(ORDERS + "/42"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.id").value(42));
+        }
+
+        @Test
+        void someoneElsesOrder_isAnswered404() throws Exception {
+            when(orderService.getOrder(42L, 7L)).thenThrow(new ResourceNotFoundException("Order not found with ID: 42"));
+
+            mockMvc.perform(get(ORDERS + "/42"))
+                    .andExpect(status().isNotFound());
+        }
+
+        @Test
+        void cancelsTheirOwnOrder() throws Exception {
+            when(orderService.cancelOrder(42L, 7L)).thenReturn(order(OrderStatus.CANCELLED));
+
+            mockMvc.perform(post(ORDERS + "/42/cancel"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("CANCELLED"));
+        }
+
+        @Test
+        void nonPositiveOrderId_isRejectedWith400() throws Exception {
+            mockMvc.perform(get(ORDERS + "/0")).andExpect(status().isBadRequest());
+            mockMvc.perform(post(ORDERS + "/-1/cancel")).andExpect(status().isBadRequest());
+
+            verifyNoInteractions(orderService);
+        }
+
+        @Test
+        void unexpectedErrors_hideInternalDetails() throws Exception {
+            when(orderService.createOrder(7L))
+                    .thenThrow(new IllegalStateException("SQL: select * from orders where secret_column = ..."));
+
+            mockMvc.perform(post(ORDERS))
+                    .andExpect(status().isInternalServerError())
+                    .andExpect(jsonPath("$.message").value("An unexpected server error occurred"));
+        }
     }
 }

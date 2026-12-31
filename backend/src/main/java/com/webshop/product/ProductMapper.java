@@ -2,29 +2,42 @@ package com.webshop.product;
 
 import com.webshop.category.CategoryMapper;
 
-public class ProductMapper {
+public final class ProductMapper {
 
-    public static ProductDTO  toDTO(Product product) {
-        if(product == null) return null;
-        ProductDTO productDTO = new ProductDTO();
+    private ProductMapper() {
 
-        productDTO.setName(product.getName());
-        productDTO.setDescription(product.getDescription());
-        productDTO.setPrice(product.getPrice());
-        productDTO.setStock(product.getStock());
-        productDTO.setId(product.getId());
-        productDTO.setCategory(CategoryMapper.toDTO(product.getCategory()));
-        return productDTO;
     }
 
-    public static Product toEntity(ProductDTO dto) {
-        if (dto == null) return null;
-        Product product = new Product();
-        product.setId(dto.getId());
-        product.setName(dto.getName());
-        product.setDescription(dto.getDescription());
-        product.setStock(dto.getStock());
-        product.setPrice(dto.getPrice());
-        return product;
+    public static ProductResponse toResponse(Product product) {
+        if (product == null) {
+            return null;
+        }
+
+        return new ProductResponse(
+                product.getId(),
+                product.getName(),
+                product.getDescription(),
+                product.getPrice(),
+                product.getStock(),
+                CategoryMapper.toResponse(product.getCategory())
+        );
+    }
+
+    public static ProductAdminResponse toAdminResponse(Product product) {
+        if (product == null) {
+            return null;
+        }
+
+        return new ProductAdminResponse(
+                product.getId(),
+                product.getName(),
+                product.getDescription(),
+                product.getPrice(),
+                product.getStock(),
+                CategoryMapper.toResponse(product.getCategory()),
+                product.getStatus(),
+                product.getCreatedAt(),
+                product.getUpdatedAt()
+        );
     }
 }
