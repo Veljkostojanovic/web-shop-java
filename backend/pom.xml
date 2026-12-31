@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:schemaLocation="https://maven.apache.org/POM/4.0.0
-                             https://maven.apache.org/xsd/maven-4.0.0.xsd">
+>
 
     <modelVersion>4.0.0</modelVersion>
 
@@ -121,7 +120,7 @@
         </dependency>
 
 
-        <!-- .env loading (we remove this in the next step, together with a code change) -->
+        <!-- .env loading -->
         <dependency>
             <groupId>io.github.cdimascio</groupId>
             <artifactId>dotenv-java</artifactId>
