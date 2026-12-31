@@ -16,6 +16,7 @@ import org.mockito.ArgumentMatchers;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -46,6 +47,9 @@ class ProductServiceImplTest {
 
     @Mock
     private CategoryRepository categoryRepository;
+
+    @Mock
+    private ApplicationEventPublisher events;
 
     @InjectMocks
     private ProductServiceImpl service;
@@ -236,6 +240,7 @@ class ProductServiceImplTest {
             assertThat(product.getCategory()).isSameAs(bags);
             assertThat(response.category().name()).isEqualTo("Bags");
             verify(productRepository).flush();
+            verify(events).publishEvent(ProductsChangedEvent.of(ID));
         }
 
         @Test
@@ -299,6 +304,7 @@ class ProductServiceImplTest {
             assertThatThrownBy(() -> service.adjustStock(ID, -11))
                     .isInstanceOf(DomainValidationException.class);
             assertThat(product.getStock()).isEqualTo(10);
+            verifyNoInteractions(events);
         }
 
         @Test

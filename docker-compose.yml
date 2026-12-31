@@ -12,5 +12,17 @@ services:
       - "5332:5432"
     restart: unless-stopped
 
+  redis:
+    container_name: web-shop-redis
+    image: redis:8-alpine
+    command: ["redis-server",
+              "--maxmemory", "256mb",
+              "--maxmemory-policy", "allkeys-lru",
+              "--save", "",
+              "--appendonly", "no"]
+    ports:
+      - "6379:6379"
+    restart: unless-stopped
+
 volumes:
   postgres_data:

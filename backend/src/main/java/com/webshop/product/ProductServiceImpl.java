@@ -1,5 +1,6 @@
 package com.webshop.product;
 
+import com.webshop.cache.CacheNames;
 import com.webshop.category.Category;
 import com.webshop.category.CategoryRepository;
 import com.webshop.category.CategoryStatus;
@@ -11,6 +12,8 @@ import com.webshop.common.util.SafePageables;
 import com.webshop.common.util.TextNormalize;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.cache.annotation.Cacheable;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -34,6 +37,7 @@ public class ProductServiceImpl implements ProductService {
             Set.of("id", "name", "price", "stock", "status", "createdAt", "updatedAt");
     private final ProductRepository productRepository;
     private final CategoryRepository categoryRepository;
+    private final ApplicationEventPublisher events;
 
     private static void requireValidPriceRange(BigDecimal minPrice, BigDecimal maxPrice) {
         if (minPrice != null && maxPrice != null && minPrice.compareTo(maxPrice) > 0) {
@@ -128,6 +132,7 @@ public class ProductServiceImpl implements ProductService {
             throw translateNameConflict(e, name);
         }
 
+        events.publishEvent(ProductsChangedEvent.of(productId));
         log.info("Product updated: id={}", productId);
         return ProductMapper.toResponse(existing);
     }
@@ -142,6 +147,7 @@ public class ProductServiceImpl implements ProductService {
         int before = product.getStock();
         product.adjustStock(delta);
 
+        events.publishEvent(ProductsChangedEvent.of(productId));
         log.info("Stock adjusted: productId={}, delta={}, before={}, after={}",
                 productId, delta, before, product.getStock());
         return ProductMapper.toResponse(product);
@@ -154,12 +160,14 @@ public class ProductServiceImpl implements ProductService {
         Product product = findAnyProductOrThrow(productId);
 
         product.activate();
+        events.publishEvent(ProductsChangedEvent.of(productId));
         log.info("Product activated: id={}", productId);
         return ProductMapper.toResponse(product);
     }
 
     @Override
     @Transactional(readOnly = true)
+    @Cacheable(cacheNames = CacheNames.PRODUCT, key = "#productId", sync = true)
     public ProductResponse getProductById(Long productId) {
         return ProductMapper.toResponse(findActiveProductOrThrow(productId));
     }
@@ -170,6 +178,7 @@ public class ProductServiceImpl implements ProductService {
     public void deleteProduct(Long productId) {
         Product product = findActiveProductOrThrow(productId);
         product.archive();
+        events.publishEvent(ProductsChangedEvent.of(productId));
         log.info("Product archived: id={}", productId);
     }
 
